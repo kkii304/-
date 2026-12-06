@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .config import Settings
+from .llm import LlmUnavailable, generate_with_llm, llm_configured
+from .embeddings import embed_texts
+from .retrieval import hybrid_search
+
+
+def _snippet(text: str, max_length: int = 520) -> str:
+    compact = re.sub(r"\s+", " ", text).strip()
+    if len(compact) <= max_length:
+        return compact
+    return compact[:max_length].rstrip() + "…"
+
+
+def _extractive_answer(evidence: list[dict[str, Any]]) -> str:
+    if not evidence:
+        return "当前知识库中没有找到足够依据回答这个问题。"
+    lines = ["以下是从你的知识库中检索到的相关内容："]
+    for index, item in enumerate(evidence[:3], start=1):
+        lines.append(f"{index}. {_snippet(item['text'])} [S{index}]")
+    lines.append("\n当前未配置大模型，以上为本地检索结果，没有进行额外的语言生成。")
+    return "\n".join(lines)
+
+
+def prepare_answer_context(
+    *,
+    settings: Settings,
+    chunks: list[dict[str, Any]],
+    question: str,
+    top_k: int,
+) -> dict[str, Any]:
+    embedding = embed_texts([question], settings)
+    evidence = hybrid_search(
+        chunks,
+        question,
+        query_embedding=embedding.vectors[0] if embedding.vectors else None,
+        query_source=embedding.source,
+        top_k=top_k,
+    )
+    citations = [
+        {
+            "id": f"S{index}",
+            "document_id": item["document_id"],
+            "document_name": item["document_name"],
+            "location": item["location"],
+            "text": _snippet(item["text"], max_length=900),
+            "page_number": item.get("page_number"),
+            "slide_number": item.get("slide_number"),
+            "sheet_name": item.get("sheet_name"),
+            "score": item["score"],
+        }
+        for index, item in enumerate(evidence, start=1)
+    ]
+    return {
+        "evidence": evidence,
+        "citations": citations,
+        "warning": embedding.warning,
+    }
+
+
+def build_local_answer(evidence: list[dict[str, Any]]) -> str:
+    return _extractive_answer(evidence)
+
+
+def select_used_citations(
+    answer: str,
+    citations: list[dict[str, Any]],
+    evidence: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    used_citations = {int(value) for value in re.findall(r"\[S(\d+)\]", answer)}
+    valid_citations = [
+        citation
+        for index, citation in enumerate(citations, start=1)
+        if index in used_citations
+    ]
+    if not valid_citations and evidence:
+        answer = (
+            answer.rstrip()
+            + "\n\n资料依据：" + _snippet(evidence[0]["text"], max_length=420) + " [S1]"
+        )
+        valid_citations = citations[:1]
+    return answer, valid_citations
+
+
+def answer_question(
+    *,
+    settings: Settings,
+    chunks: list[dict[str, Any]],
+    question: str,
+    top_k: int,
+) -> dict[str, Any]:
+    context = prepare_answer_context(
+        settings=settings,
+        chunks=chunks,
+        question=question,
+        top_k=top_k,
+    )
+    evidence = context["evidence"]
+    citations = context["citations"]
+    embedding_warning = context["warning"]
+
+    if not evidence:
+        return {
+            "answer": "当前知识库中没有找到足够依据回答这个问题。",
+            "mode": "strict",
+            "generated_by": "none",
+            "model": None,
+            "citations": [],
+            "warning": embedding_warning,
+        }
+
+    if not llm_configured(settings):
+        return {
+            "answer": _extractive_answer(evidence),
+            "mode": "strict",
+            "generated_by": "local_extractive",
+            "model": None,
+            "citations": citations,
+            "warning": embedding_warning,
+        }
+
+    try:
+        result = generate_with_llm(settings=settings, question=question, evidence=evidence)
+        result.answer, valid_citations = select_used_citations(
+            result.answer,
+            citations,
+            evidence,
+        )
+        return {
+            "answer": result.answer,
+            "mode": "strict",
+            "generated_by": "llm",
+            "model": result.model,
+            "citations": valid_citations,
+            "warning": embedding_warning,
+        }
+    except LlmUnavailable as exc:
+        return {
+            "answer": _extractive_answer(evidence),
+            "mode": "strict",
+            "generated_by": "local_extractive_fallback",
+            "model": None,
+            "citations": citations,
+            "warning": "；".join(
+                value
+                for value in (
+                    embedding_warning,
+                    f"模型调用失败，已降级为本地检索：{exc}",
+                )
+                if value
+            ),
+        }

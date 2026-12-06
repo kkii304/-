@@ -1,0 +1,1361 @@
+const state = {
+  user: null,
+  workspaces: [],
+  selectedWorkspace: null,
+  allKnowledgeBases: [],
+  knowledgeBases: [],
+  selectedKb: null,
+  documents: [],
+  topics: [],
+  conversations: [],
+  conversationId: null,
+  collabPages: [],
+  collabConnection: null,
+  collabPageId: null,
+  collabCanEdit: false,
+  config: null,
+  activeView: "documents",
+  asking: false,
+  pendingJobs: [],
+  refreshTimer: null,
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function escapeHtml(value = "") {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function formatBytes(bytes = 0) {
+  if (!bytes) return "0 MB";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(unit > 1 ? 1 : 0)} ${units[unit]}`;
+}
+
+function formatDate(value) {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(value));
+}
+
+function toast(message, isError = false) {
+  const element = $("#toast");
+  element.textContent = message;
+  element.classList.toggle("is-error", isError);
+  element.classList.add("is-visible");
+  window.clearTimeout(toast.timeout);
+  toast.timeout = window.setTimeout(() => element.classList.remove("is-visible"), 3200);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...options,
+    headers: {
+      ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...(options.headers || {}),
+    },
+  });
+  const contentType = response.headers.get("content-type") || "";
+  const data = contentType.includes("application/json") ? await response.json() : null;
+  if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      showAuth();
+    }
+    const message = data?.detail || `请求失败（${response.status}）`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+function showAuth() {
+  state.user = null;
+  $("#app-view").hidden = true;
+  $("#auth-view").hidden = false;
+}
+
+function showApp() {
+  $("#auth-view").hidden = true;
+  $("#app-view").hidden = false;
+  const displayIdentity = state.user.email || state.user.phone || "用户";
+  $("#user-email").textContent = displayIdentity;
+  $("#user-avatar").textContent = displayIdentity.slice(0, 1).toUpperCase();
+  const llm = state.config?.llm_configured;
+  $("#llm-status").innerHTML = llm
+    ? "<b>模型已连接</b><br>回答将基于检索证据生成"
+    : "<b>本地检索模式</b><br>可在 .env 中配置大模型";
+}
+
+function switchAuthTab(tab) {
+  $$(".auth-tab").forEach((button) => {
+    const active = button.dataset.authTab === tab;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  $$("[data-auth-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.authPanel !== tab;
+  });
+  $("#auth-heading").textContent =
+    tab === "login"
+      ? "开始你的知识工作流"
+      : tab === "phone"
+        ? "使用手机号继续"
+        : "创建你的私有知识空间";
+  $("#auth-error").hidden = true;
+}
+
+async function loadInitialData() {
+  state.config = await api("/api/config");
+  try {
+    const me = await api("/api/auth/me");
+    state.user = me.user;
+    showApp();
+    await loadWorkspacesAndKbs();
+  } catch {
+    showAuth();
+  }
+}
+
+async function loadWorkspacesAndKbs() {
+  const [workspaces, knowledgeBases] = await Promise.all([
+    api("/api/workspaces"),
+    api("/api/knowledge-bases"),
+  ]);
+  state.workspaces = workspaces.items;
+  state.allKnowledgeBases = knowledgeBases.items;
+  if (
+    !state.selectedWorkspace ||
+    !state.workspaces.some((workspace) => workspace.id === state.selectedWorkspace.id)
+  ) {
+    state.selectedWorkspace = state.workspaces[0] || null;
+  }
+  state.knowledgeBases = state.allKnowledgeBases.filter(
+    (kb) => kb.workspace_id === state.selectedWorkspace?.id,
+  );
+  if (!state.selectedKb || !state.knowledgeBases.some((kb) => kb.id === state.selectedKb.id)) {
+    state.selectedKb = state.knowledgeBases[0] || null;
+  }
+  renderWorkspaceSwitcher();
+  renderSidebar();
+  if (state.selectedKb) {
+    $("#empty-state").hidden = true;
+    $("#kb-workspace").hidden = false;
+    await selectKnowledgeBase(state.selectedKb.id, false);
+  } else {
+    $("#empty-state").hidden = false;
+    $("#kb-workspace").hidden = true;
+  }
+}
+
+function renderWorkspaceSwitcher() {
+  const select = $("#workspace-select");
+  select.innerHTML = state.workspaces
+    .map(
+      (workspace) =>
+        `<option value="${escapeHtml(workspace.id)}">${escapeHtml(workspace.name)}</option>`,
+    )
+    .join("");
+  if (state.selectedWorkspace) {
+    select.value = state.selectedWorkspace.id;
+    const roleText = {
+      owner: "所有者",
+      admin: "管理员",
+      editor: "编辑者",
+      viewer: "只读成员",
+    }[state.selectedWorkspace.role];
+    $("#workspace-role").textContent = state.selectedWorkspace.is_personal
+      ? "个人空间"
+      : roleText || "团队成员";
+    $("#members-button").hidden = Boolean(state.selectedWorkspace.is_personal);
+    const canEdit = ["owner", "admin", "editor"].includes(state.selectedWorkspace.role);
+    $("#new-kb-button").disabled = !canEdit;
+    $("#upload-trigger").disabled = !canEdit;
+    $("#new-collab-page").disabled = !canEdit;
+    $("#kb-access-button").hidden = !(
+      !state.selectedWorkspace.is_personal &&
+      ["owner", "admin"].includes(state.selectedWorkspace.role)
+    );
+    $("#admin-button").hidden = !(
+      !state.selectedWorkspace.is_personal &&
+      ["owner", "admin"].includes(state.selectedWorkspace.role)
+    );
+  }
+}
+
+function renderSidebar() {
+  const list = $("#kb-list");
+  list.innerHTML = state.knowledgeBases
+    .map(
+      (kb) => `
+        <button class="kb-item ${state.selectedKb?.id === kb.id ? "is-active" : ""}" type="button" data-kb-id="${escapeHtml(kb.id)}">
+          <span class="kb-icon">◇</span>
+          <span>${escapeHtml(kb.name)}</span>
+          <small>${kb.document_count || 0}</small>
+        </button>`,
+    )
+    .join("");
+}
+
+async function selectKnowledgeBase(kbId, rerender = true) {
+  const kb = state.knowledgeBases.find((item) => item.id === kbId);
+  if (!kb) return;
+  state.selectedKb = kb;
+  if (rerender) renderSidebar();
+  document.body.classList.remove("sidebar-open");
+  $("#empty-state").hidden = true;
+  $("#kb-workspace").hidden = false;
+  $("#kb-title").textContent = kb.name;
+  $("#kb-owner").textContent = kb.name;
+  $("#kb-description").textContent = kb.description || "上传资料后即可检索和提问";
+  $("#context-kb-name").textContent = kb.name;
+  await loadDocuments();
+  await loadConversations();
+  await loadCollaboration();
+}
+
+async function loadCollaboration() {
+  if (!state.selectedKb) return;
+  const data = await api(`/api/knowledge-bases/${state.selectedKb.id}/collab-pages`);
+  state.collabPages = data.items || [];
+  if (
+    state.collabPageId &&
+    !state.collabPages.some((page) => page.id === state.collabPageId)
+  ) {
+    state.collabPageId = null;
+  }
+  if (!state.collabPageId && state.collabPages.length) {
+    state.collabPageId = state.collabPages[0].id;
+  }
+  renderCollabPageList();
+  if (state.collabPageId) {
+    await connectCollabPage(state.collabPageId);
+  } else {
+    disconnectCollab();
+  }
+}
+
+function renderCollabPageList() {
+  $("#collab-page-list").innerHTML = state.collabPages.length
+    ? state.collabPages
+        .map(
+          (page) => `
+            <button class="collab-page-item ${page.id === state.collabPageId ? "is-active" : ""}" type="button" data-collab-page="${escapeHtml(page.id)}">
+              <strong>${escapeHtml(page.title)}</strong>
+              <small>${escapeHtml(page.creator_email || "")}</small>
+            </button>`,
+        )
+        .join("")
+    : `<div class="list-empty"><strong>还没有知识卡</strong>点击右上角开始协作。</div>`;
+}
+
+function disconnectCollab() {
+  state.collabConnection?.destroy();
+  state.collabConnection = null;
+  state.collabPageId = null;
+  $("#collab-page-title").textContent = "选择或新建知识卡";
+  $("#collab-status").textContent = "未连接";
+  $("#collab-presence").textContent = "0 人在线";
+  $("#collab-mode").textContent = "";
+  $("#collab-editor").value = "";
+  $("#collab-editor").disabled = true;
+}
+
+async function connectCollabPage(pageId) {
+  const page = state.collabPages.find((item) => item.id === pageId);
+  if (!page) return;
+  disconnectCollab();
+  state.collabPageId = page.id;
+  renderCollabPageList();
+  $("#collab-page-title").textContent = page.title;
+  $("#collab-status").textContent = "正在连接";
+  $("#collab-editor").disabled = true;
+  try {
+    const access = await api(`/api/collab-pages/${page.id}/token`);
+    state.collabCanEdit = access.can_edit;
+    $("#collab-mode").textContent = access.can_edit ? "可编辑" : "只读";
+    if (!window.ZhihuiCollab) throw new Error("协同编辑组件未加载");
+    const connection = window.ZhihuiCollab.createConnection({
+      url: access.ws_url,
+      pageId: page.id,
+      token: access.token,
+      userName: state.user.email,
+      onSynced: () => {
+        $("#collab-status").textContent = "已同步";
+        $("#collab-editor").disabled = false;
+        $("#collab-editor").readOnly = !state.collabCanEdit;
+        bindCollabText(connection);
+      },
+      onStatus: (status) => {
+        const labels = {
+          connecting: "正在连接",
+          connected: "已连接",
+          disconnected: "连接断开",
+          unauthorized: "无访问权限",
+        };
+        $("#collab-status").textContent = labels[status] || status;
+      },
+      onAwareness: (users) => {
+        $("#collab-presence").textContent = `${users.length} 人在线`;
+      },
+    });
+    state.collabConnection = connection;
+  } catch (error) {
+    $("#collab-status").textContent = "连接失败";
+    toast(error.message, true);
+  }
+}
+
+function bindCollabText(connection) {
+  const editor = $("#collab-editor");
+  const ytext = connection.text;
+  let applyingRemote = false;
+  const applyYText = () => {
+    const value = ytext.toString();
+    if (editor.value === value) return;
+    applyingRemote = true;
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+    editor.value = value;
+    editor.selectionStart = Math.min(start, value.length);
+    editor.selectionEnd = Math.min(end, value.length);
+    applyingRemote = false;
+  };
+  ytext.observe(applyYText);
+  applyYText();
+  editor.oninput = () => {
+    if (applyingRemote || !state.collabCanEdit) return;
+    const current = ytext.toString();
+    const next = editor.value;
+    let start = 0;
+    while (start < current.length && start < next.length && current[start] === next[start]) {
+      start += 1;
+    }
+    let currentEnd = current.length;
+    let nextEnd = next.length;
+    while (
+      currentEnd > start &&
+      nextEnd > start &&
+      current[currentEnd - 1] === next[nextEnd - 1]
+    ) {
+      currentEnd -= 1;
+      nextEnd -= 1;
+    }
+    connection.document.transact(() => {
+      if (currentEnd > start) ytext.delete(start, currentEnd - start);
+      if (nextEnd > start) ytext.insert(start, next.slice(start, nextEnd));
+    }, "local-editor");
+  };
+}
+
+async function createCollabPage(event) {
+  event.preventDefault();
+  const error = $("#collab-page-error");
+  error.hidden = true;
+  const title = $("#collab-page-name").value.trim();
+  if (!title) return;
+  try {
+    const page = await api(`/api/knowledge-bases/${state.selectedKb.id}/collab-pages`, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    });
+    $("#collab-page-dialog").close();
+    $("#collab-page-form").reset();
+    state.collabPages.unshift(page);
+    state.collabPageId = page.id;
+    renderCollabPageList();
+    await connectCollabPage(page.id);
+    toast("协作知识卡已创建");
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function loadConversations() {
+  if (!state.selectedKb) {
+    state.conversations = [];
+    state.conversationId = null;
+    renderConversations();
+    return;
+  }
+  const data = await api(`/api/knowledge-bases/${state.selectedKb.id}/conversations`);
+  state.conversations = data.items;
+  if (
+    state.conversationId &&
+    !state.conversations.some((item) => item.id === state.conversationId)
+  ) {
+    state.conversationId = null;
+  }
+  if (!state.conversationId && state.conversations.length) {
+    state.conversationId = state.conversations[0].id;
+  }
+  renderConversations();
+  if (state.conversationId) {
+    await loadConversationMessages(state.conversationId);
+  } else {
+    resetChatView();
+  }
+}
+
+function renderConversations() {
+  $("#conversation-list").innerHTML = state.conversations
+    .map(
+      (item) => `
+        <button class="conversation-item ${item.id === state.conversationId ? "is-active" : ""}" type="button" data-conversation-id="${escapeHtml(item.id)}">
+          <strong>${escapeHtml(item.title)}</strong>
+          <small>${item.question_count || 0} 个问题</small>
+        </button>`,
+    )
+    .join("");
+}
+
+async function loadConversationMessages(conversationId) {
+  const data = await api(`/api/conversations/${conversationId}`);
+  const messages = data.messages || [];
+  if (!messages.length) {
+    resetChatView();
+    return;
+  }
+  $("#chat-messages").innerHTML = messages.map(renderHistoryMessage).join("");
+  $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+}
+
+function renderHistoryMessage(message) {
+  if (message.role === "user") {
+    return `<div class="message user"><div>${escapeHtml(message.content).replaceAll("\n", "<br>")}</div></div>`;
+  }
+  return `<div class="message assistant">
+    <div class="message-label">${message.generated_by === "llm" ? `模型回答 · ${escapeHtml(message.model || "")}` : "本地检索摘录"}</div>
+    <div class="answer-body">${escapeHtml(message.content).replaceAll("\n", "<br>")}</div>
+    ${message.warning ? `<div class="answer-warning">${escapeHtml(message.warning)}</div>` : ""}
+    ${citationMarkup(message.citations || [])}
+  </div>`;
+}
+
+function emptyChatMarkup() {
+  return `<div class="chat-empty">
+    <span class="ask-glyph">⌕</span>
+    <h2>从你的资料里找答案</h2>
+    <p>问题会先检索当前知识库，再基于命中片段回答。</p>
+    <div class="prompt-suggestions">
+      <button type="button" data-question="帮我总结一下知识库里最重要的内容">总结核心内容</button>
+      <button type="button" data-question="知识库里有哪些关键结论？">提取关键结论</button>
+      <button type="button" data-question="不同资料之间有没有不一致的地方？">检查内容冲突</button>
+    </div>
+  </div>`;
+}
+
+function resetChatView() {
+  state.conversationId = null;
+  $("#chat-messages").innerHTML = emptyChatMarkup();
+  renderConversations();
+}
+
+async function loadDocuments() {
+  if (!state.selectedKb) return;
+  const [data, topics] = await Promise.all([
+    api(`/api/knowledge-bases/${state.selectedKb.id}/documents`),
+    api(`/api/knowledge-bases/${state.selectedKb.id}/topics`),
+  ]);
+  state.documents = data.items;
+  state.topics = topics.items;
+  renderDocuments();
+  renderTopics();
+  scheduleBackgroundRefresh();
+}
+
+function renderTopics() {
+  $("#topics-section").hidden = !state.topics.length;
+  $("#topic-list").innerHTML = state.topics
+    .map((topic) => {
+      const conflicts = topic.conflicts || [];
+      return `
+        <article class="topic-card">
+          <div class="topic-card-top">
+            <h3 title="${escapeHtml(topic.title)}">${escapeHtml(topic.title)}</h3>
+            <small>${topic.document_count} 份资料${conflicts.length ? ` · ${conflicts.length} 处冲突` : ""}</small>
+          </div>
+          <p>${escapeHtml(topic.summary || "等待更多内容形成摘要")}</p>
+          ${conflicts.length ? `<div class="topic-conflict">存在口径差异：${escapeHtml(conflicts[0].left_document)} 与 ${escapeHtml(conflicts[0].right_document)}</div>` : ""}
+          <div class="doc-tags">
+            <span class="doc-tag category">${escapeHtml(topic.category)}</span>
+            ${(topic.tags || []).slice(0, 3).map((tag) => `<span class="doc-tag">${escapeHtml(tag)}</span>`).join("")}
+          </div>
+        </article>`;
+    })
+    .join("");
+}
+
+function renderDocuments() {
+  const list = $("#document-list");
+  const totalSize = state.documents.reduce((sum, doc) => sum + doc.size_bytes, 0);
+  $("#doc-count").textContent = state.documents.length;
+  $("#storage-size").textContent = formatBytes(totalSize);
+  $("#document-list-summary").textContent = state.documents.length
+    ? `${state.documents.length} 份资料，按最新上传排序`
+    : "还没有资料";
+
+  if (!state.documents.length) {
+    list.innerHTML = `<div class="list-empty"><strong>知识库还是空的</strong>上传第一份资料后，就可以在这里提问。</div>`;
+    return;
+  }
+  const statusText = {
+    ready: "可检索",
+    queued: "排队中",
+    processing: "处理中",
+    failed: "处理失败",
+  };
+  const canEdit = ["owner", "admin", "editor"].includes(state.selectedWorkspace?.role);
+  list.innerHTML = state.documents
+    .map((doc) => {
+      const ext = escapeHtml((doc.ext || "").replace(".", "").toUpperCase());
+      return `
+        <article class="document-row">
+          <span class="file-icon">${ext || "FILE"}</span>
+          <div class="document-main">
+            <strong title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</strong>
+            <small>v${doc.version_number || 1} ${doc.is_current ? "当前版本" : "历史版本"} · ${formatBytes(doc.size_bytes)} · ${formatDate(doc.created_at)} · ${doc.chunk_count || 0} 个片段${doc.error ? ` · ${escapeHtml(doc.error)}` : ""}</small>
+            <div class="doc-tags">
+              <span class="doc-tag category">${escapeHtml(doc.category || "未分类")}</span>
+              ${(doc.tags || []).slice(0, 3).filter((tag) => tag !== doc.category).map((tag) => `<span class="doc-tag">${escapeHtml(tag)}</span>`).join("")}
+            </div>
+          </div>
+          <span class="status-badge ${escapeHtml(doc.status)}">${statusText[doc.status] || escapeHtml(doc.status)}</span>
+          <div class="row-actions">
+            ${canEdit && (doc.status === "failed" || doc.status === "partially_ready") ? `<button class="text-action" type="button" data-retry-document="${escapeHtml(doc.id)}">重试</button>` : ""}
+            ${canEdit ? `<button class="row-action" type="button" data-delete-document="${escapeHtml(doc.id)}" title="删除资料" aria-label="删除资料">×</button>` : ""}
+          </div>
+        </article>`;
+    })
+    .join("");
+}
+
+function scheduleBackgroundRefresh(delay = 1500) {
+  window.clearTimeout(state.refreshTimer);
+  const hasPendingDocuments = state.documents.some((doc) =>
+    ["queued", "processing"].includes(doc.status),
+  );
+  if (!hasPendingDocuments && !state.pendingJobs.length) return;
+  state.refreshTimer = window.setTimeout(refreshBackgroundWork, delay);
+}
+
+async function refreshBackgroundWork() {
+  const pending = [...state.pendingJobs];
+  for (const jobId of pending) {
+    try {
+      const job = await api(`/api/jobs/${jobId}`);
+      if (job.status === "failed") {
+        toast(`后台处理失败：${job.error || "未知原因"}`, true);
+        state.pendingJobs = state.pendingJobs.filter((id) => id !== jobId);
+      } else if (job.status === "succeeded") {
+        toast("压缩包已完成解压和入库");
+        state.pendingJobs = state.pendingJobs.filter((id) => id !== jobId);
+      }
+    } catch (error) {
+      toast(error.message, true);
+      state.pendingJobs = state.pendingJobs.filter((id) => id !== jobId);
+    }
+  }
+  if (state.selectedKb) {
+    await loadDocuments();
+  }
+}
+
+async function uploadFiles(files) {
+  if (!state.selectedKb || !files.length) return;
+  const progress = $("#upload-progress");
+  progress.hidden = false;
+  for (const file of files) {
+    $("#progress-name").textContent = file.name;
+    $("#progress-percent").textContent = "0%";
+    $("#progress-bar").style.width = "0%";
+    try {
+      const result = await uploadOne(file);
+      if (result.archive) {
+        if (result.archive.job_id) state.pendingJobs.push(result.archive.job_id);
+        toast("压缩包已进入后台处理，可继续使用其他功能");
+      } else if (result.duplicate) {
+        toast("知识库中已存在相同文件，未重复存储");
+      } else if (result.status === "failed") {
+        toast(`文件已保存但处理失败：${result.error || "未知原因"}`, true);
+      } else {
+        toast(`${file.name} 已提交后台处理`);
+      }
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+  progress.hidden = true;
+  $("#file-input").value = "";
+  await loadWorkspacesAndKbs();
+  scheduleBackgroundRefresh(500);
+}
+
+function uploadOne(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const form = new FormData();
+    form.append("file", file);
+    xhr.open("POST", `/api/knowledge-bases/${state.selectedKb.id}/documents`);
+    xhr.withCredentials = true;
+    xhr.upload.addEventListener("progress", (event) => {
+      if (!event.lengthComputable) return;
+      const percent = Math.round((event.loaded / event.total) * 100);
+      $("#progress-percent").textContent = `${percent}%`;
+      $("#progress-bar").style.width = `${percent}%`;
+    });
+    xhr.addEventListener("load", () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || "{}");
+      } catch {
+        reject(new Error("服务器返回了无法解析的结果"));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.detail || `上传失败（${xhr.status}）`));
+    });
+    xhr.addEventListener("error", () => reject(new Error("网络连接失败")));
+    xhr.send(form);
+  });
+}
+
+function switchView(view) {
+  state.activeView = view;
+  $$(".workspace-tab").forEach((button) => {
+    const active = button.dataset.view === view;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+  });
+  $("#documents-view").hidden = view !== "documents";
+  $("#ask-view").hidden = view !== "ask";
+  $("#collab-view").hidden = view !== "collab";
+}
+
+function addUserMessage(text) {
+  const empty = $(".chat-empty");
+  if (empty) empty.remove();
+  const messages = $("#chat-messages");
+  messages.insertAdjacentHTML(
+    "beforeend",
+    `<div class="message user"><div>${escapeHtml(text).replaceAll("\n", "<br>")}</div></div>`,
+  );
+  messages.scrollTop = messages.scrollHeight;
+}
+
+function citationMarkup(citations) {
+  if (!citations?.length) return "";
+  return `<div class="citation-list">${citations
+    .map(
+      (citation) => `
+        <button class="citation-button" type="button"
+          data-citation-document="${escapeHtml(citation.document_id)}"
+          data-citation-title="${escapeHtml(citation.document_name)}"
+          data-citation-location="${escapeHtml(citation.location)}"
+          data-citation-text="${escapeHtml(citation.text)}">
+          <span class="citation-index">${escapeHtml(citation.id)}</span>
+          <span><strong>${escapeHtml(citation.document_name)}</strong><small>${escapeHtml(citation.location)}</small></span>
+          <span>↗</span>
+        </button>`,
+    )
+    .join("")}</div>`;
+}
+
+function addStreamingMessage() {
+  const messages = $("#chat-messages");
+  messages.insertAdjacentHTML(
+    "beforeend",
+    `<div class="message assistant" id="streaming-message">
+      <div class="message-label">知汇正在检索</div>
+      <div class="answer-body stream-cursor"></div>
+      <div class="stream-meta"></div>
+    </div>`,
+  );
+  messages.scrollTop = messages.scrollHeight;
+}
+
+function modeLabel(result) {
+  if (result.generated_by === "llm") return `模型回答 · ${escapeHtml(result.model || "")}`;
+  if (result.generated_by === "none") return "未找到依据";
+  return "本地检索摘录";
+}
+
+async function parseSseResponse(response, onEvent) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let eventName = "message";
+      const dataLines = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length) {
+        let data = {};
+        try {
+          data = JSON.parse(dataLines.join("\n"));
+        } catch {
+          data = { text: dataLines.join("\n") };
+        }
+        onEvent(eventName, data);
+      }
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
+}
+
+async function ensureConversation(question) {
+  if (state.conversationId) return;
+  const conversation = await api(
+    `/api/knowledge-bases/${state.selectedKb.id}/conversations`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        title: question.trim().slice(0, 40) || "新对话",
+      }),
+    },
+  );
+  state.conversationId = conversation.id;
+  state.conversations.unshift({
+    ...conversation,
+    question_count: 0,
+  });
+  renderConversations();
+}
+
+async function askQuestion(question) {
+  if (state.asking || !question.trim()) return;
+  if (!state.documents.some((doc) => doc.status === "ready")) {
+    toast("请先上传并成功解析至少一份资料", true);
+    return;
+  }
+  state.asking = true;
+  $("#ask-button").disabled = true;
+  $("#question-input").value = "";
+  try {
+    await ensureConversation(question);
+    addUserMessage(question.trim());
+    addStreamingMessage();
+    const response = await fetch(
+      `/api/conversations/${state.conversationId}/messages/stream`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: question.trim(), top_k: 8 }),
+      },
+    );
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.detail || `回答失败（${response.status}）`);
+    }
+    const streaming = $("#streaming-message");
+    const body = $(".answer-body", streaming);
+    const meta = $(".stream-meta", streaming);
+    let accumulated = "";
+    await parseSseResponse(response, (event, data) => {
+      if (event === "started") {
+        $(".message-label", streaming).textContent = "知汇正在回答";
+      } else if (event === "delta") {
+        accumulated += data.text;
+        body.textContent = accumulated;
+      } else if (event === "answer.replace") {
+        accumulated = data.text;
+        body.textContent = accumulated;
+      } else if (event === "completed") {
+        $(".message-label", streaming).textContent = modeLabel(data);
+        body.textContent = data.answer;
+        body.classList.remove("stream-cursor");
+        meta.innerHTML =
+          (data.warning
+            ? `<div class="answer-warning">${escapeHtml(data.warning)}</div>`
+            : "") + citationMarkup(data.citations || []);
+        streaming.removeAttribute("id");
+      } else if (event === "error") {
+        throw new Error(data.message || "回答生成失败");
+      }
+      $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+    });
+    await loadConversations();
+  } catch (error) {
+    const streaming = $("#streaming-message");
+    if (streaming) streaming.remove();
+    toast(error.message, true);
+  } finally {
+    state.asking = false;
+    $("#ask-button").disabled = false;
+  }
+}
+
+function openCitation(button) {
+  $("#citation-title").textContent = button.dataset.citationTitle;
+  $("#citation-location").textContent = button.dataset.citationLocation;
+  $("#citation-text").textContent = button.dataset.citationText;
+  const documentId = button.dataset.citationDocument;
+  $("#open-source-link").href = `/api/documents/${documentId}/content`;
+  $("#download-source-link").href = `/api/documents/${documentId}/content?download=true`;
+  $("#citation-dialog").showModal();
+}
+
+async function createKnowledgeBase(event) {
+  event.preventDefault();
+  const error = $("#kb-error");
+  error.hidden = true;
+  const name = $("#kb-name").value.trim();
+  if (!name || !state.selectedWorkspace) return;
+  try {
+    await api("/api/knowledge-bases", {
+      method: "POST",
+      body: JSON.stringify({
+        workspace_id: state.selectedWorkspace.id,
+        name,
+        description: $("#kb-description").value.trim(),
+      }),
+    });
+    $("#kb-dialog").close();
+    $("#kb-form").reset();
+    toast("知识库已创建");
+    await loadWorkspacesAndKbs();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function switchWorkspace(workspaceId) {
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  if (!workspace) return;
+  state.selectedWorkspace = workspace;
+  state.selectedKb = null;
+  await loadWorkspacesAndKbs();
+}
+
+async function createWorkspace(event) {
+  event.preventDefault();
+  const error = $("#workspace-error");
+  error.hidden = true;
+  const name = $("#workspace-name").value.trim();
+  if (!name) return;
+  const button = $("#workspace-form button[type=submit]");
+  button.disabled = true;
+  try {
+    const created = await api("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    $("#workspace-dialog").close();
+    $("#workspace-form").reset();
+    state.selectedWorkspace = created;
+    toast("团队工作区已创建");
+    await loadWorkspacesAndKbs();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function openMembers() {
+  if (!state.selectedWorkspace || state.selectedWorkspace.is_personal) return;
+  const error = $("#members-error");
+  error.hidden = true;
+  try {
+    const data = await api(`/api/workspaces/${state.selectedWorkspace.id}/members`);
+    renderMembers(data.items, data.current_role);
+    if (!$("#members-dialog").open) $("#members-dialog").showModal();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderMembers(members, currentRole) {
+  const canManage = ["owner", "admin"].includes(currentRole);
+  $("#invite-form").hidden = !canManage;
+  const roleNames = { owner: "所有者", admin: "管理员", editor: "编辑者", viewer: "只读成员" };
+  $("#member-list").innerHTML = members
+    .map((member) => {
+      const isOwner = member.role === "owner";
+      return `
+        <div class="member-row">
+          <span class="member-avatar">${escapeHtml(member.email.slice(0, 1).toUpperCase())}</span>
+          <div class="member-main">
+            <strong>${escapeHtml(member.email)}</strong>
+            <small>${formatDate(member.created_at)} 加入</small>
+          </div>
+          ${
+            canManage && !isOwner
+              ? `<select data-member-role="${escapeHtml(member.user_id)}" aria-label="调整成员角色">
+                  ${["admin", "editor", "viewer"]
+                    .map(
+                      (role) =>
+                        `<option value="${role}" ${member.role === role ? "selected" : ""}>${roleNames[role]}</option>`,
+                    )
+                    .join("")}
+                </select>`
+              : `<span class="status-badge">${roleNames[member.role] || escapeHtml(member.role)}</span>`
+          }
+          ${
+            canManage && !isOwner
+              ? `<button class="member-remove" type="button" data-remove-member="${escapeHtml(member.user_id)}" aria-label="移除成员">×</button>`
+              : "<span></span>"
+          }
+        </div>`;
+    })
+    .join("");
+}
+
+async function inviteMember(event) {
+  event.preventDefault();
+  const error = $("#members-error");
+  error.hidden = true;
+  try {
+    await api(`/api/workspaces/${state.selectedWorkspace.id}/members`, {
+      method: "POST",
+      body: JSON.stringify({
+        email: $("#invite-email").value.trim(),
+        role: $("#invite-role").value,
+      }),
+    });
+    $("#invite-email").value = "";
+    toast("成员已加入工作区");
+    await openMembers();
+    await loadWorkspacesAndKbs();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function openKnowledgeBaseAccess() {
+  if (!state.selectedKb) return;
+  const error = $("#kb-access-error");
+  error.hidden = true;
+  try {
+    const data = await api(`/api/knowledge-bases/${state.selectedKb.id}/access`);
+    $("#kb-access-mode").value = data.access_mode;
+    $("#kb-access-list").innerHTML = data.members
+      .map((member) => {
+        const alwaysAllowed = ["owner", "admin"].includes(member.role);
+        return `
+          <div class="member-row">
+            <span class="member-avatar">${escapeHtml(member.email.slice(0, 1).toUpperCase())}</span>
+            <div class="member-main">
+              <strong>${escapeHtml(member.email)}</strong>
+              <small>团队角色：${escapeHtml(member.role)}</small>
+            </div>
+            ${
+              alwaysAllowed
+                ? `<span class="member-role-static">始终可访问</span><span></span>`
+                : `<select data-kb-access-member="${escapeHtml(member.user_id)}" aria-label="知识库权限">
+                    <option value="none" ${!member.access_role ? "selected" : ""}>不授权</option>
+                    <option value="viewer" ${member.access_role === "viewer" ? "selected" : ""}>只读</option>
+                    <option value="editor" ${member.access_role === "editor" ? "selected" : ""}>可编辑</option>
+                  </select><span></span>`
+            }
+          </div>`;
+      })
+      .join("");
+    if (!$("#kb-access-dialog").open) $("#kb-access-dialog").showModal();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function saveKnowledgeBaseAccess() {
+  const error = $("#kb-access-error");
+  error.hidden = true;
+  const members = $$("[data-kb-access-member]")
+    .filter((select) => select.value !== "none")
+    .map((select) => ({
+      user_id: select.dataset.kbAccessMember,
+      role: select.value,
+    }));
+  try {
+    await api(`/api/knowledge-bases/${state.selectedKb.id}/access`, {
+      method: "PUT",
+      body: JSON.stringify({
+        access_mode: $("#kb-access-mode").value,
+        members,
+      }),
+    });
+    $("#kb-access-dialog").close();
+    toast("知识库权限已保存");
+    await loadWorkspacesAndKbs();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function openAdminCenter() {
+  if (!state.selectedWorkspace || state.selectedWorkspace.is_personal) return;
+  try {
+    const [overview, models, audit] = await Promise.all([
+      api(`/api/workspaces/${state.selectedWorkspace.id}/admin/overview`),
+      api(`/api/workspaces/${state.selectedWorkspace.id}/admin/models`),
+      api(`/api/workspaces/${state.selectedWorkspace.id}/admin/audit?limit=80`),
+    ]);
+    $("#admin-stats").innerHTML = `
+      <div class="admin-stat"><span>团队成员</span><strong>${overview.members}</strong></div>
+      <div class="admin-stat"><span>知识库</span><strong>${overview.knowledge_bases}</strong></div>
+      <div class="admin-stat"><span>当前资料</span><strong>${overview.documents}</strong></div>
+      <div class="admin-stat"><span>存储占用</span><strong>${formatBytes(overview.storage_bytes)}</strong></div>
+      <div class="admin-stat"><span>累计提问</span><strong>${overview.questions}</strong></div>
+      <div class="admin-stat"><span>失败任务</span><strong>${overview.failed_jobs}</strong></div>`;
+    $("#admin-models").innerHTML = `
+      <div class="model-status-grid">
+        <div class="model-status-item">回答模型<strong>${models.llm_configured ? escapeHtml(models.llm_model || "已配置") : "本地检索模式"}</strong></div>
+        <div class="model-status-item">向量模型<strong>${escapeHtml(models.embedding_model)}</strong></div>
+        <div class="model-status-item">OCR<strong>${models.ocr_enabled ? "可用" : "未启用"}</strong></div>
+        <div class="model-status-item">向量服务<strong>${models.embedding_configured ? "外部 Embedding" : "本地哈希降级"}</strong></div>
+      </div>`;
+    $("#model-llm-base-url").value = models.llm_base_url || "";
+    $("#model-llm-name").value = models.llm_model || "";
+    $("#model-embedding-base-url").value = models.embedding_base_url || "";
+    $("#model-embedding-name").value =
+      models.embedding_model === "本地哈希向量" ? "" : models.embedding_model || "";
+    $("#model-llm-key").value = "";
+    $("#model-embedding-key").value = "";
+    $("#model-llm-key").placeholder = models.has_llm_api_key
+      ? "已保存，留空表示保留"
+      : "输入 API Key";
+    $("#model-embedding-key").placeholder = models.has_embedding_api_key
+      ? "已保存，留空表示保留"
+      : "输入 API Key";
+    $("#clear-llm-key").checked = false;
+    $("#clear-embedding-key").checked = false;
+    $("#admin-audit").innerHTML = audit.items.length
+      ? audit.items
+          .map(
+            (item) => `
+              <div class="audit-item">
+                <span>${formatDate(item.created_at)}</span>
+                <div><strong>${escapeHtml(item.action)}</strong><br>${escapeHtml(item.actor_email || "系统")} · ${escapeHtml(item.resource_type)}</div>
+                <span>${escapeHtml(item.resource_id.slice(0, 8))}</span>
+              </div>`,
+          )
+          .join("")
+      : `<div class="list-empty">暂无审计记录</div>`;
+    if (!$("#admin-dialog").open) $("#admin-dialog").showModal();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function saveModelConfig(event) {
+  event.preventDefault();
+  const error = $("#model-config-error");
+  error.hidden = true;
+  try {
+    await api(`/api/workspaces/${state.selectedWorkspace.id}/admin/models`, {
+      method: "PUT",
+      body: JSON.stringify({
+        llm_base_url: $("#model-llm-base-url").value.trim(),
+        llm_model: $("#model-llm-name").value.trim(),
+        llm_api_key: $("#model-llm-key").value || null,
+        clear_llm_api_key: $("#clear-llm-key").checked,
+        embedding_base_url: $("#model-embedding-base-url").value.trim(),
+        embedding_model: $("#model-embedding-name").value.trim(),
+        embedding_api_key: $("#model-embedding-key").value || null,
+        clear_embedding_api_key: $("#clear-embedding-key").checked,
+      }),
+    });
+    toast("模型配置已保存");
+    await openAdminCenter();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function login(event, mode) {
+  event.preventDefault();
+  const error = $("#auth-error");
+  error.hidden = true;
+  const email = $(`#${mode}-email`).value.trim();
+  const password = $(`#${mode}-password`).value;
+  const button = $(`#${mode}-form button[type="submit"]`);
+  button.disabled = true;
+  try {
+    const result = await api(`/api/auth/${mode}`, {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    });
+    if (mode === "register" && result.verification_required) {
+      error.textContent = "账号已创建，请打开邮箱完成验证后登录。";
+      error.hidden = false;
+      switchAuthTab("login");
+      error.textContent = "账号已创建，请打开邮箱完成验证后登录。";
+      error.hidden = false;
+      return;
+    }
+    await loadInitialData();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function sendPhoneCode() {
+  const error = $("#auth-error");
+  error.hidden = true;
+  const button = $("#send-phone-code");
+  button.disabled = true;
+  try {
+    const result = await api("/api/auth/phone/send", {
+      method: "POST",
+      body: JSON.stringify({ phone: $("#phone-number").value, purpose: "login" }),
+    });
+    if (result.debug_code) {
+      $("#phone-code").value = result.debug_code;
+      toast(`本地开发验证码：${result.debug_code}`);
+    } else {
+      toast("验证码已发送");
+    }
+    let remaining = 60;
+    button.textContent = `${remaining}s`;
+    button.timer = window.setInterval(() => {
+      remaining -= 1;
+      button.textContent = remaining > 0 ? `${remaining}s` : "获取验证码";
+      if (remaining <= 0) {
+        window.clearInterval(button.timer);
+        button.disabled = false;
+      }
+    }, 1000);
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+    button.disabled = false;
+  }
+}
+
+async function verifyPhone(event) {
+  event.preventDefault();
+  const error = $("#auth-error");
+  error.hidden = true;
+  const button = $("#phone-form button[type=submit]");
+  button.disabled = true;
+  try {
+    await api("/api/auth/phone/verify", {
+      method: "POST",
+      body: JSON.stringify({
+        phone: $("#phone-number").value,
+        code: $("#phone-code").value,
+        purpose: "login",
+      }),
+    });
+    await loadInitialData();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function bindEvents() {
+  $$(".auth-tab").forEach((button) => {
+    button.addEventListener("click", () => switchAuthTab(button.dataset.authTab));
+  });
+  $("#login-form").addEventListener("submit", (event) => login(event, "login"));
+  $("#register-form").addEventListener("submit", (event) => login(event, "register"));
+  $("#phone-form").addEventListener("submit", verifyPhone);
+  $("#send-phone-code").addEventListener("click", sendPhoneCode);
+  $("#forgot-password-button").addEventListener("click", async () => {
+    const email = window.prompt("输入注册邮箱，我们会发送密码重置链接", $("#login-email").value);
+    if (!email) return;
+    try {
+      await api("/api/auth/password/reset/request", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      toast("如果邮箱已注册，重置邮件将很快发送");
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+  $("#logout-button").addEventListener("click", async () => {
+    await api("/api/auth/logout", { method: "POST" });
+    showAuth();
+  });
+  $("#new-kb-button").addEventListener("click", () => {
+    $("#kb-dialog").showModal();
+    $("#kb-error").hidden = true;
+  });
+  $("#workspace-select").addEventListener("change", (event) => switchWorkspace(event.target.value));
+  $("#create-workspace-button").addEventListener("click", () => {
+    $("#workspace-dialog").showModal();
+    $("#workspace-error").hidden = true;
+  });
+  $("#workspace-form").addEventListener("submit", createWorkspace);
+  $("[data-open-kb]").addEventListener("click", () => $("#kb-dialog").showModal());
+  $("#kb-form").addEventListener("submit", createKnowledgeBase);
+  $("#kb-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-kb-id]");
+    if (button) selectKnowledgeBase(button.dataset.kbId);
+  });
+  $$(".workspace-tab").forEach((button) => {
+    button.addEventListener("click", () => switchView(button.dataset.view));
+  });
+  $("#upload-trigger").addEventListener("click", () => $("#file-input").click());
+  $("#file-input").addEventListener("change", (event) => uploadFiles([...event.target.files]));
+  const dropZone = $("#drop-zone");
+  ["dragenter", "dragover"].forEach((type) => {
+    dropZone.addEventListener(type, (event) => {
+      event.preventDefault();
+      dropZone.classList.add("is-dragging");
+    });
+  });
+  ["dragleave", "drop"].forEach((type) => {
+    dropZone.addEventListener(type, (event) => {
+      event.preventDefault();
+      dropZone.classList.remove("is-dragging");
+    });
+  });
+  dropZone.addEventListener("drop", (event) => uploadFiles([...event.dataTransfer.files]));
+  $("#document-list").addEventListener("click", async (event) => {
+    const retry = event.target.closest("[data-retry-document]");
+    if (retry) {
+      retry.disabled = true;
+      try {
+        const updated = await api(
+          `/api/knowledge-bases/${state.selectedKb.id}/documents/${retry.dataset.retryDocument}/retry`,
+          { method: "POST" },
+        );
+        if (updated.status === "ready") toast("文件已重新处理成功");
+        else toast(`重试失败：${updated.error || "未知原因"}`, true);
+        await loadWorkspacesAndKbs();
+      } catch (error) {
+        toast(error.message, true);
+        retry.disabled = false;
+      }
+      return;
+    }
+    const button = event.target.closest("[data-delete-document]");
+    if (!button) return;
+    if (!window.confirm("删除后该资料将不再参与检索，确定删除吗？")) return;
+    try {
+      await api(
+        `/api/knowledge-bases/${state.selectedKb.id}/documents/${button.dataset.deleteDocument}`,
+        { method: "DELETE" },
+      );
+      toast("资料已删除");
+      await loadWorkspacesAndKbs();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+  $("#ask-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    askQuestion($("#question-input").value);
+  });
+  $("#question-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      askQuestion(event.currentTarget.value);
+    }
+  });
+  $("#members-button").addEventListener("click", openMembers);
+  $("#admin-button").addEventListener("click", openAdminCenter);
+  $("#model-config-form").addEventListener("submit", saveModelConfig);
+  $("#kb-access-button").addEventListener("click", openKnowledgeBaseAccess);
+  $("#save-kb-access").addEventListener("click", saveKnowledgeBaseAccess);
+  $("#new-conversation-button").addEventListener("click", resetChatView);
+  $("#conversation-list").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-conversation-id]");
+    if (!button) return;
+    state.conversationId = button.dataset.conversationId;
+    renderConversations();
+    await loadConversationMessages(state.conversationId);
+  });
+  $("#new-collab-page").addEventListener("click", () => {
+    $("#collab-page-dialog").showModal();
+    $("#collab-page-error").hidden = true;
+  });
+  $("#collab-page-form").addEventListener("submit", createCollabPage);
+  $("#collab-page-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-collab-page]");
+    if (button) connectCollabPage(button.dataset.collabPage);
+  });
+  $("#invite-form").addEventListener("submit", inviteMember);
+  $("#member-list").addEventListener("change", async (event) => {
+    const select = event.target.closest("[data-member-role]");
+    if (!select) return;
+    try {
+      await api(
+        `/api/workspaces/${state.selectedWorkspace.id}/members/${select.dataset.memberRole}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ role: select.value }),
+        },
+      );
+      toast("成员角色已更新");
+      await openMembers();
+    } catch (error) {
+      toast(error.message, true);
+      await openMembers();
+    }
+  });
+  $("#member-list").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-remove-member]");
+    if (!button || !window.confirm("确定将该成员移出团队工作区吗？")) return;
+    try {
+      await api(
+        `/api/workspaces/${state.selectedWorkspace.id}/members/${button.dataset.removeMember}`,
+        { method: "DELETE" },
+      );
+      toast("成员已移除");
+      await openMembers();
+      await loadWorkspacesAndKbs();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+  $("#chat-messages").addEventListener("click", (event) => {
+    const prompt = event.target.closest(".prompt-suggestions button");
+    if (prompt) {
+      askQuestion(prompt.dataset.question);
+      return;
+    }
+    const button = event.target.closest(".citation-button");
+    if (button) openCitation(button);
+  });
+  $$("[data-close-dialog]").forEach((button) => {
+    button.addEventListener("click", () => $(`#${button.dataset.closeDialog}`).close());
+  });
+  $$(".modal").forEach((dialog) => {
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+  });
+  $("#sidebar-toggle").addEventListener("click", () => document.body.classList.toggle("sidebar-open"));
+}
+
+bindEvents();
+loadInitialData().catch((error) => toast(error.message, true));

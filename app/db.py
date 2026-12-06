@@ -1,0 +1,1527 @@
+from __future__ import annotations
+
+import json
+import hmac
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Iterable, Iterator
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    phone TEXT UNIQUE,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    is_personal INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_members (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK(role IN ('owner', 'admin', 'editor', 'viewer')),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_members_user ON workspace_members(user_id);
+
+CREATE TABLE IF NOT EXISTS knowledge_bases (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    access_mode TEXT NOT NULL DEFAULT 'workspace' CHECK(access_mode IN ('workspace', 'restricted')),
+    created_by TEXT NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kbs_workspace ON knowledge_bases(workspace_id);
+
+CREATE TABLE IF NOT EXISTS knowledge_base_members (
+    kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK(role IN ('editor', 'viewer')),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (kb_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_members_user ON knowledge_base_members(user_id);
+
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    ext TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    storage_path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT '',
+    unit_count INTEGER NOT NULL DEFAULT 0,
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    version_number INTEGER NOT NULL DEFAULT 1,
+    previous_version_id TEXT,
+    is_current INTEGER NOT NULL DEFAULT 0,
+    logical_key TEXT NOT NULL DEFAULT '',
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    category TEXT NOT NULL DEFAULT '未分类',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    topic_key TEXT NOT NULL DEFAULT '',
+    topic_id TEXT,
+    created_by TEXT NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_documents_kb ON documents(kb_id);
+CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(kb_id, sha256);
+
+CREATE TABLE IF NOT EXISTS chunks (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    location TEXT NOT NULL,
+    page_number INTEGER,
+    slide_number INTEGER,
+    sheet_name TEXT,
+    search_tokens TEXT NOT NULL,
+    embedding TEXT NOT NULL DEFAULT '[]',
+    embedding_source TEXT NOT NULL DEFAULT 'local_hash_v1',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_kb ON chunks(kb_id);
+CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT,
+    workspace_id TEXT,
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_events(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('queued', 'running', 'succeeded', 'failed')),
+    payload_json TEXT NOT NULL,
+    result_json TEXT NOT NULL DEFAULT '{}',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_user ON jobs(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS topics (
+    id TEXT PRIMARY KEY,
+    kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    topic_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    conflicts_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(kb_id, topic_key)
+);
+CREATE INDEX IF NOT EXISTS idx_topics_kb ON topics(kb_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS topic_documents (
+    topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (topic_id, document_id)
+);
+
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'strict',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conversations_user_kb
+    ON conversations(user_id, kb_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    generated_by TEXT,
+    model TEXT,
+    warning TEXT NOT NULL DEFAULT '',
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conversation
+    ON messages(conversation_id, created_at);
+
+CREATE TABLE IF NOT EXISTS auth_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK(purpose IN ('verify_email', 'reset_password')),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user
+    ON auth_tokens(user_id, purpose, created_at);
+
+CREATE TABLE IF NOT EXISTS phone_codes (
+    id TEXT PRIMARY KEY,
+    phone TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_phone_codes_phone
+    ON phone_codes(phone, created_at);
+
+CREATE TABLE IF NOT EXISTS collab_pages (
+    id TEXT PRIMARY KEY,
+    kb_id TEXT NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    created_by TEXT NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_collab_pages_kb ON collab_pages(kb_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS workspace_model_configs (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    llm_base_url TEXT NOT NULL DEFAULT '',
+    llm_model TEXT NOT NULL DEFAULT '',
+    llm_api_key_encrypted TEXT NOT NULL DEFAULT '',
+    embedding_base_url TEXT NOT NULL DEFAULT '',
+    embedding_model TEXT NOT NULL DEFAULT '',
+    embedding_api_key_encrypted TEXT NOT NULL DEFAULT '',
+    updated_by TEXT REFERENCES users(id),
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def translate_postgres_sql(sql: str) -> str:
+    translated = sql.replace("?", "%s")
+    translated = translated.replace("BEGIN IMMEDIATE", "BEGIN")
+    translated = translated.replace(
+        "GROUP_CONCAT(c.text, '\n')",
+        "string_agg(c.text, E'\\n')",
+    )
+    if translated.lstrip().upper().startswith("INSERT OR IGNORE INTO"):
+        translated = translated.replace("INSERT OR IGNORE INTO", "INSERT INTO", 1)
+        translated = translated.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+    return translated
+
+
+class PostgresConnection:
+    def __init__(self, connection):
+        self.raw = connection
+
+    def execute(self, sql: str, params=()):
+        return self.raw.execute(translate_postgres_sql(sql), params)
+
+    def executemany(self, sql: str, params_seq):
+        return self.raw.executemany(translate_postgres_sql(sql), params_seq)
+
+    def executescript(self, script: str):
+        cursor = self.raw.cursor()
+        cursor.execute(script, prepare=False)
+        cursor.close()
+
+    def commit(self):
+        self.raw.commit()
+
+    def close(self):
+        self.raw.close()
+
+
+class Database:
+    def __init__(self, path: Path | str):
+        self.database_url = str(path)
+        self.is_postgres = self.database_url.startswith(
+            ("postgresql://", "postgres://")
+        )
+        self.path = None if self.is_postgres else Path(path)
+        if self.path:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    @contextmanager
+    def connect(self) -> Iterator[Any]:
+        if self.is_postgres:
+            import psycopg
+            from psycopg.rows import dict_row
+
+            raw = psycopg.connect(self.database_url, row_factory=dict_row)
+            connection = PostgresConnection(raw)
+            try:
+                yield connection
+            finally:
+                connection.close()
+        else:
+            connection = sqlite3.connect(self.path, timeout=20)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA journal_mode = WAL")
+            try:
+                yield connection
+            finally:
+                connection.close()
+
+    def initialize(self) -> None:
+        with self.connect() as conn:
+            conn.executescript(SCHEMA)
+            if not self.is_postgres:
+                self._migrate_documents(conn)
+                self._migrate_chunks(conn)
+                self._migrate_knowledge_bases(conn)
+                self._migrate_audit_events(conn)
+                self._migrate_users(conn)
+            conn.commit()
+
+    @staticmethod
+    def _migrate_documents(conn: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(documents)").fetchall()}
+        migrations = {
+            "version_number": "ALTER TABLE documents ADD COLUMN version_number INTEGER NOT NULL DEFAULT 1",
+            "previous_version_id": "ALTER TABLE documents ADD COLUMN previous_version_id TEXT",
+            "is_current": "ALTER TABLE documents ADD COLUMN is_current INTEGER NOT NULL DEFAULT 0",
+            "logical_key": "ALTER TABLE documents ADD COLUMN logical_key TEXT NOT NULL DEFAULT ''",
+            "warnings_json": "ALTER TABLE documents ADD COLUMN warnings_json TEXT NOT NULL DEFAULT '[]'",
+            "category": "ALTER TABLE documents ADD COLUMN category TEXT NOT NULL DEFAULT '未分类'",
+            "tags_json": "ALTER TABLE documents ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+            "summary": "ALTER TABLE documents ADD COLUMN summary TEXT NOT NULL DEFAULT ''",
+            "topic_key": "ALTER TABLE documents ADD COLUMN topic_key TEXT NOT NULL DEFAULT ''",
+            "topic_id": "ALTER TABLE documents ADD COLUMN topic_id TEXT",
+        }
+        for column, statement in migrations.items():
+            if column not in columns:
+                conn.execute(statement)
+        conn.execute(
+            "UPDATE documents SET logical_key = lower(trim(name)) WHERE logical_key = ''"
+        )
+        conn.execute(
+            "UPDATE documents SET is_current = 1 "
+            "WHERE status = 'ready' AND id IN ("
+            "  SELECT id FROM ("
+            "    SELECT id, ROW_NUMBER() OVER ("
+            "      PARTITION BY kb_id, lower(trim(name)) ORDER BY created_at DESC"
+            "    ) AS row_number FROM documents WHERE status = 'ready'"
+            "  ) WHERE row_number = 1"
+            ")"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_documents_current "
+            "ON documents(kb_id, logical_key, is_current)"
+        )
+
+    @staticmethod
+    def _migrate_chunks(conn: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(chunks)").fetchall()}
+        if "embedding" not in columns:
+            conn.execute("ALTER TABLE chunks ADD COLUMN embedding TEXT NOT NULL DEFAULT '[]'")
+        if "embedding_source" not in columns:
+            conn.execute(
+                "ALTER TABLE chunks ADD COLUMN embedding_source TEXT NOT NULL DEFAULT 'local_hash_v1'"
+            )
+
+    @staticmethod
+    def _migrate_knowledge_bases(conn: sqlite3.Connection) -> None:
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()
+        }
+        if "access_mode" not in columns:
+            conn.execute(
+                "ALTER TABLE knowledge_bases ADD COLUMN access_mode TEXT NOT NULL DEFAULT 'workspace'"
+            )
+        topic_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(topics)").fetchall()
+        }
+        if "conflicts_json" not in topic_columns:
+            conn.execute(
+                "ALTER TABLE topics ADD COLUMN conflicts_json TEXT NOT NULL DEFAULT '[]'"
+            )
+
+    @staticmethod
+    def _migrate_audit_events(conn: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(audit_events)").fetchall()}
+        if "workspace_id" not in columns:
+            conn.execute("ALTER TABLE audit_events ADD COLUMN workspace_id TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audit_workspace "
+            "ON audit_events(workspace_id, created_at)"
+        )
+
+    @staticmethod
+    def _migrate_users(conn: sqlite3.Connection) -> None:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "email_verified" not in columns:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"
+            )
+            conn.execute("UPDATE users SET email_verified = 1")
+
+    def create_user_with_defaults(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+    ) -> dict[str, Any]:
+        user_id = new_id()
+        workspace_id = new_id()
+        kb_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO users(id, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                (user_id, email, password_hash, timestamp),
+            )
+            conn.execute(
+                "INSERT INTO workspaces(id, name, owner_id, is_personal, created_at) VALUES (?, ?, ?, 1, ?)",
+                (workspace_id, "个人工作区", user_id, timestamp),
+            )
+            conn.execute(
+                "INSERT INTO workspace_members(workspace_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)",
+                (workspace_id, user_id, timestamp),
+            )
+            conn.execute(
+                "INSERT INTO knowledge_bases(id, workspace_id, name, description, created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (kb_id, workspace_id, "我的知识库", "上传资料后即可检索和提问", user_id, timestamp),
+            )
+            conn.commit()
+        return {
+            "id": user_id,
+            "email": email,
+            "workspace_id": workspace_id,
+            "kb_id": kb_id,
+        }
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        return dict(row) if row else None
+
+    def get_user_by_phone(self, phone: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
+        return dict(row) if row else None
+
+    def create_phone_user(self, *, phone: str, email_placeholder: str) -> dict[str, Any]:
+        user = self.create_user_with_defaults(
+            email=email_placeholder,
+            password_hash="phone-only-account",
+        )
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE users SET phone = ?, email_verified = 1 WHERE id = ?",
+                (phone, user["id"]),
+            )
+            conn.commit()
+        return self.get_user_by_phone(phone) or {}
+
+    def mark_email_verified(self, user_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE users SET email_verified = 1 WHERE id = ?",
+                (user_id,),
+            )
+            conn.execute(
+                "UPDATE auth_tokens SET used_at = ? "
+                "WHERE user_id = ? AND purpose = 'verify_email' AND used_at IS NULL",
+                (now_iso(), user_id),
+            )
+            conn.commit()
+
+    def update_password(self, user_id: str, password_hash: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (password_hash, user_id),
+            )
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.commit()
+
+    def create_auth_token(
+        self,
+        *,
+        user_id: str,
+        purpose: str,
+        token_hash: str,
+        expires_at: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE auth_tokens SET used_at = ? "
+                "WHERE user_id = ? AND purpose = ? AND used_at IS NULL",
+                (now_iso(), user_id, purpose),
+            )
+            conn.execute(
+                "INSERT INTO auth_tokens(id, user_id, purpose, token_hash, expires_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (new_id(), user_id, purpose, token_hash, expires_at, now_iso()),
+            )
+            conn.commit()
+
+    def consume_auth_token(self, token_hash: str, purpose: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM auth_tokens WHERE token_hash = ? AND purpose = ? "
+                "AND used_at IS NULL AND expires_at > ?",
+                (token_hash, purpose, now_iso()),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "UPDATE auth_tokens SET used_at = ? WHERE id = ?",
+                (now_iso(), row["id"]),
+            )
+            conn.commit()
+        return dict(row)
+
+    def create_phone_code(
+        self,
+        *,
+        phone: str,
+        code_hash: str,
+        purpose: str,
+        expires_at: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE phone_codes SET used_at = ? "
+                "WHERE phone = ? AND purpose = ? AND used_at IS NULL",
+                (now_iso(), phone, purpose),
+            )
+            conn.execute(
+                "INSERT INTO phone_codes(id, phone, code_hash, purpose, expires_at, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (new_id(), phone, code_hash, purpose, expires_at, now_iso()),
+            )
+            conn.commit()
+
+    def consume_phone_code(self, *, phone: str, code_hash: str, purpose: str) -> bool:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM phone_codes WHERE phone = ? AND purpose = ? "
+                "AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+                (phone, purpose, now_iso()),
+            ).fetchone()
+            if not row or row["attempts"] >= 5:
+                return False
+            conn.execute(
+                "UPDATE phone_codes SET attempts = attempts + 1 WHERE id = ?",
+                (row["id"],),
+            )
+            if not hmac.compare_digest(row["code_hash"], code_hash):
+                conn.commit()
+                return False
+            conn.execute(
+                "UPDATE phone_codes SET used_at = ? WHERE id = ?",
+                (now_iso(), row["id"]),
+            )
+            conn.commit()
+            return True
+
+    def create_session(self, *, token_hash: str, user_id: str, expires_at: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO sessions(token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token_hash, user_id, now_iso(), expires_at),
+            )
+            conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso(),))
+            conn.commit()
+
+    def get_user_for_session(self, token_hash: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id "
+                "WHERE s.token_hash = ? AND s.expires_at > ?",
+                (token_hash, now_iso()),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_session(self, token_hash: str) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+            conn.commit()
+
+    def list_workspaces(self, user_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT w.*, m.role FROM workspaces w "
+                "JOIN workspace_members m ON m.workspace_id = w.id "
+                "WHERE m.user_id = ? ORDER BY w.is_personal DESC, w.created_at ASC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_workspace(self, *, owner_id: str, name: str) -> dict[str, Any]:
+        workspace_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO workspaces(id, name, owner_id, is_personal, created_at) "
+                "VALUES (?, ?, ?, 0, ?)",
+                (workspace_id, name, owner_id, timestamp),
+            )
+            conn.execute(
+                "INSERT INTO workspace_members(workspace_id, user_id, role, created_at) "
+                "VALUES (?, ?, 'owner', ?)",
+                (workspace_id, owner_id, timestamp),
+            )
+            conn.commit()
+        return {
+            "id": workspace_id,
+            "name": name,
+            "owner_id": owner_id,
+            "is_personal": 0,
+            "role": "owner",
+            "created_at": timestamp,
+        }
+
+    def get_workspace_membership(self, workspace_id: str, user_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT w.*, m.role FROM workspaces w "
+                "JOIN workspace_members m ON m.workspace_id = w.id "
+                "WHERE w.id = ? AND m.user_id = ?",
+                (workspace_id, user_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_workspace_members(self, workspace_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT m.user_id, m.role, m.created_at, u.email, u.phone "
+                "FROM workspace_members m JOIN users u ON u.id = m.user_id "
+                "WHERE m.workspace_id = ? "
+                "ORDER BY CASE m.role "
+                "WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 "
+                "WHEN 'editor' THEN 2 ELSE 3 END, m.created_at",
+                (workspace_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_workspace_member(
+        self,
+        *,
+        workspace_id: str,
+        user_id: str,
+        role: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO workspace_members(workspace_id, user_id, role, created_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role",
+                (workspace_id, user_id, role, now_iso()),
+            )
+            conn.commit()
+
+    def update_workspace_member_role(self, workspace_id: str, user_id: str, role: str) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?",
+                (role, workspace_id, user_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def remove_workspace_member(self, workspace_id: str, user_id: str) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?",
+                (workspace_id, user_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def list_knowledge_bases(self, user_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT kb.*, w.name AS workspace_name, "
+                "CASE "
+                "  WHEN m.role IN ('owner','admin') THEN m.role "
+                "  WHEN kb.access_mode = 'workspace' THEN m.role "
+                "  ELSE km.role "
+                "END AS role, "
+                "(SELECT COUNT(*) FROM documents d WHERE d.kb_id = kb.id) AS document_count, "
+                "(SELECT COALESCE(SUM(d.size_bytes), 0) FROM documents d WHERE d.kb_id = kb.id) AS size_bytes "
+                "FROM knowledge_bases kb "
+                "JOIN workspaces w ON w.id = kb.workspace_id "
+                "JOIN workspace_members m ON m.workspace_id = kb.workspace_id "
+                "LEFT JOIN knowledge_base_members km ON km.kb_id = kb.id AND km.user_id = m.user_id "
+                "WHERE m.user_id = ? "
+                "AND (kb.access_mode = 'workspace' OR m.role IN ('owner','admin') "
+                "     OR km.user_id IS NOT NULL) "
+                "ORDER BY kb.created_at ASC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_knowledge_base(
+        self,
+        *,
+        workspace_id: str,
+        user_id: str,
+        name: str,
+        description: str,
+    ) -> dict[str, Any]:
+        kb_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO knowledge_bases(id, workspace_id, name, description, created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (kb_id, workspace_id, name, description, user_id, timestamp),
+            )
+            conn.commit()
+        return {
+            "id": kb_id,
+            "workspace_id": workspace_id,
+            "name": name,
+            "description": description,
+            "created_at": timestamp,
+        }
+
+    def get_accessible_kb(self, kb_id: str, user_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT kb.*, "
+                "CASE "
+                "  WHEN m.role IN ('owner','admin') THEN m.role "
+                "  WHEN kb.access_mode = 'workspace' THEN m.role "
+                "  ELSE km.role "
+                "END AS role "
+                "FROM knowledge_bases kb "
+                "JOIN workspace_members m ON m.workspace_id = kb.workspace_id "
+                "LEFT JOIN knowledge_base_members km ON km.kb_id = kb.id AND km.user_id = m.user_id "
+                "WHERE kb.id = ? AND m.user_id = ? "
+                "AND (kb.access_mode = 'workspace' OR m.role IN ('owner','admin') "
+                "     OR km.user_id IS NOT NULL)",
+                (kb_id, user_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_knowledge_base(self, kb_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM knowledge_bases WHERE id = ?",
+                (kb_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_knowledge_base_access(
+        self,
+        *,
+        kb_id: str,
+        access_mode: str,
+        members: list[dict[str, str]],
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE knowledge_bases SET access_mode = ? WHERE id = ?",
+                (access_mode, kb_id),
+            )
+            conn.execute("DELETE FROM knowledge_base_members WHERE kb_id = ?", (kb_id,))
+            conn.executemany(
+                "INSERT INTO knowledge_base_members(kb_id, user_id, role, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                [
+                    (kb_id, member["user_id"], member["role"], now_iso())
+                    for member in members
+                ],
+            )
+            conn.commit()
+
+    def get_knowledge_base_access_members(self, kb_id: str) -> list[dict[str, str]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT user_id, role FROM knowledge_base_members WHERE kb_id = ? "
+                "ORDER BY created_at",
+                (kb_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_duplicate_document(self, kb_id: str, sha256: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM documents WHERE kb_id = ? AND sha256 = ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (kb_id, sha256),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def find_latest_document_by_name(self, kb_id: str, name: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM documents WHERE kb_id = ? AND logical_key = lower(trim(?)) "
+                "ORDER BY version_number DESC, created_at DESC LIMIT 1",
+                (kb_id, name),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_document(
+        self,
+        *,
+        document_id: str,
+        kb_id: str,
+        user_id: str,
+        name: str,
+        ext: str,
+        size_bytes: int,
+        sha256: str,
+        storage_path: str,
+        version_number: int = 1,
+        previous_version_id: str | None = None,
+        status: str = "processing",
+    ) -> dict[str, Any]:
+        timestamp = now_iso()
+        logical_key = name.strip().lower()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO documents(id, kb_id, name, ext, size_bytes, sha256, storage_path, "
+                "status, version_number, previous_version_id, is_current, logical_key, "
+                "created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
+                (
+                    document_id,
+                    kb_id,
+                    name,
+                    ext,
+                    size_bytes,
+                    sha256,
+                    storage_path,
+                    status,
+                    version_number,
+                    previous_version_id,
+                    logical_key,
+                    user_id,
+                    timestamp,
+                ),
+            )
+            conn.commit()
+        return self.get_document(document_id, kb_id) or {}
+
+    def enqueue_job(
+        self,
+        *,
+        user_id: str,
+        kind: str,
+        payload: dict[str, Any],
+        max_attempts: int = 3,
+    ) -> dict[str, Any]:
+        job_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO jobs(id, user_id, kind, status, payload_json, max_attempts, created_at) "
+                "VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+                (
+                    job_id,
+                    user_id,
+                    kind,
+                    json.dumps(payload, ensure_ascii=False),
+                    max_attempts,
+                    timestamp,
+                ),
+            )
+            conn.commit()
+        return self.get_job(job_id) or {}
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return dict(row) if row else None
+
+    def claim_next_job(self) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE status = 'queued' AND attempts < max_attempts "
+                "ORDER BY created_at ASC LIMIT 1"
+            ).fetchone()
+            if not row:
+                conn.commit()
+                return None
+            conn.execute(
+                "UPDATE jobs SET status = 'running', attempts = attempts + 1, "
+                "started_at = ?, error = '' WHERE id = ?",
+                (now_iso(), row["id"]),
+            )
+            conn.commit()
+        claimed = dict(row)
+        claimed["attempts"] = int(claimed["attempts"]) + 1
+        claimed["status"] = "running"
+        return claimed
+
+    def complete_job(self, job_id: str, result: dict[str, Any] | None = None) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET status = 'succeeded', result_json = ?, finished_at = ? "
+                "WHERE id = ?",
+                (
+                    json.dumps(result or {}, ensure_ascii=False),
+                    now_iso(),
+                    job_id,
+                ),
+            )
+            conn.commit()
+
+    def fail_job(self, job_id: str, error: str, *, retry: bool = True) -> None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT attempts, max_attempts FROM jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+            if not row:
+                return
+            final_status = (
+                "failed"
+                if not retry or row["attempts"] >= row["max_attempts"]
+                else "queued"
+            )
+            conn.execute(
+                "UPDATE jobs SET status = ?, error = ?, finished_at = ? WHERE id = ?",
+                (
+                    final_status,
+                    error[:1000],
+                    now_iso() if final_status == "failed" else None,
+                    job_id,
+                ),
+            )
+            conn.commit()
+
+    def recover_interrupted_jobs(self) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE jobs SET status = 'queued', started_at = NULL "
+                "WHERE status = 'running'"
+            )
+            conn.commit()
+
+    def get_document(self, document_id: str, kb_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM documents WHERE id = ? AND kb_id = ?",
+                (document_id, kb_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_document_by_id(self, document_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM documents WHERE id = ?",
+                (document_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_documents(self, kb_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT d.*, ("
+                "  SELECT COUNT(*) FROM documents d2 "
+                "  WHERE d2.kb_id = d.kb_id AND d2.logical_key = d.logical_key"
+                ") AS version_count "
+                "FROM documents d WHERE d.kb_id = ? ORDER BY d.created_at DESC",
+                (kb_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_document_failed(
+        self,
+        document_id: str,
+        error: str,
+        warnings: list[str] | None = None,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET status = 'failed', error = ?, warnings_json = ? WHERE id = ?",
+                (
+                    error[:1000],
+                    json.dumps(warnings or [], ensure_ascii=False),
+                    document_id,
+                ),
+            )
+            conn.commit()
+
+    def mark_document_processing(self, document_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET status = 'processing', error = '' WHERE id = ?",
+                (document_id,),
+            )
+            conn.commit()
+
+    def mark_document_queued(self, document_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET status = 'queued', error = '' WHERE id = ?",
+                (document_id,),
+            )
+            conn.commit()
+
+    def activate_document_version(self, document_id: str, kb_id: str, logical_key: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET is_current = 0 "
+                "WHERE kb_id = ? AND logical_key = ? AND id <> ?",
+                (kb_id, logical_key, document_id),
+            )
+            conn.execute(
+                "UPDATE documents SET is_current = 1 WHERE id = ?",
+                (document_id,),
+            )
+            conn.commit()
+
+    def restore_latest_document_version(self, kb_id: str, logical_key: str) -> None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM documents WHERE kb_id = ? AND logical_key = ? "
+                "AND status = 'ready' ORDER BY version_number DESC, created_at DESC LIMIT 1",
+                (kb_id, logical_key),
+            ).fetchone()
+            conn.execute(
+                "UPDATE documents SET is_current = 0 WHERE kb_id = ? AND logical_key = ?",
+                (kb_id, logical_key),
+            )
+            if row:
+                conn.execute("UPDATE documents SET is_current = 1 WHERE id = ?", (row["id"],))
+            conn.commit()
+
+    def update_document_classification(
+        self,
+        *,
+        document_id: str,
+        category: str,
+        tags: list[str],
+        summary: str,
+        topic_key: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE documents SET category = ?, tags_json = ?, summary = ?, topic_key = ? "
+                "WHERE id = ?",
+                (
+                    category,
+                    json.dumps(tags, ensure_ascii=False),
+                    summary,
+                    topic_key,
+                    document_id,
+                ),
+            )
+            conn.commit()
+
+    def assign_document_topic(self, document_id: str) -> str:
+        from .classification import detect_topic_conflicts
+
+        with self.connect() as conn:
+            document = conn.execute(
+                "SELECT * FROM documents WHERE id = ?",
+                (document_id,),
+            ).fetchone()
+            if not document or not document["topic_key"]:
+                raise ValueError("文件缺少主题信息")
+            topic = conn.execute(
+                "SELECT * FROM topics WHERE kb_id = ? AND topic_key = ?",
+                (document["kb_id"], document["topic_key"]),
+            ).fetchone()
+            timestamp = now_iso()
+            if topic:
+                topic_id = topic["id"]
+                conn.execute(
+                    "UPDATE topics SET title = ?, category = ?, summary = ?, tags_json = ?, "
+                    "updated_at = ? WHERE id = ?",
+                    (
+                        Path(document["name"]).stem,
+                        document["category"],
+                        document["summary"],
+                        document["tags_json"],
+                        timestamp,
+                        topic_id,
+                    ),
+                )
+            else:
+                topic_id = new_id()
+                conn.execute(
+                    "INSERT INTO topics(id, kb_id, topic_key, title, category, summary, "
+                    "tags_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        topic_id,
+                        document["kb_id"],
+                        document["topic_key"],
+                        Path(document["name"]).stem,
+                        document["category"],
+                        document["summary"],
+                        document["tags_json"],
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            conn.execute(
+                "INSERT OR IGNORE INTO topic_documents(topic_id, document_id, created_at) "
+                "VALUES (?, ?, ?)",
+                (topic_id, document_id, timestamp),
+            )
+            conn.execute(
+                "UPDATE documents SET topic_id = ? WHERE id = ?",
+                (topic_id, document_id),
+            )
+            current_documents = conn.execute(
+                "SELECT d.id, d.name, d.summary, "
+                "GROUP_CONCAT(c.text, '\n') AS text "
+                "FROM topic_documents td "
+                "JOIN documents d ON d.id = td.document_id "
+                "LEFT JOIN chunks c ON c.document_id = d.id "
+                "WHERE td.topic_id = ? AND d.is_current = 1 "
+                "GROUP BY d.id, d.name, d.summary "
+                "ORDER BY d.created_at",
+                (topic_id,),
+            ).fetchall()
+            summaries = []
+            for row in current_documents:
+                summary = (row["summary"] or "").strip()
+                if summary and summary not in summaries:
+                    summaries.append(summary)
+            combined_summary = "；".join(summaries)[:900]
+            conflicts = detect_topic_conflicts(
+                [
+                    {"name": row["name"], "text": row["text"] or ""}
+                    for row in current_documents
+                ]
+            )
+            conn.execute(
+                "UPDATE topics SET summary = ?, conflicts_json = ? WHERE id = ?",
+                (
+                    combined_summary,
+                    json.dumps(conflicts, ensure_ascii=False),
+                    topic_id,
+                ),
+            )
+            conn.commit()
+        return topic_id
+
+    def list_topics(self, kb_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT t.*, "
+                "(SELECT COUNT(*) FROM topic_documents td "
+                " JOIN documents d ON d.id = td.document_id "
+                " WHERE td.topic_id = t.id AND d.is_current = 1) AS document_count "
+                "FROM topics t WHERE t.kb_id = ? ORDER BY t.updated_at DESC",
+                (kb_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_conversation(self, *, kb_id: str, user_id: str, title: str) -> dict[str, Any]:
+        conversation_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO conversations(id, kb_id, user_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (conversation_id, kb_id, user_id, title, timestamp, timestamp),
+            )
+            conn.commit()
+        return self.get_conversation(conversation_id, user_id) or {}
+
+    def get_conversation(self, conversation_id: str, user_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversations WHERE id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_conversations(self, *, kb_id: str, user_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT c.*, (SELECT COUNT(*) FROM messages m "
+                " WHERE m.conversation_id = c.id AND m.role = 'user') AS question_count "
+                "FROM conversations c WHERE c.kb_id = ? AND c.user_id = ? "
+                "ORDER BY c.updated_at DESC LIMIT 30",
+                (kb_id, user_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_message(
+        self,
+        *,
+        conversation_id: str,
+        role: str,
+        content: str,
+        generated_by: str | None = None,
+        model: str | None = None,
+        warning: str = "",
+        citations: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        message_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO messages(id, conversation_id, role, content, generated_by, model, "
+                "warning, citations_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    message_id,
+                    conversation_id,
+                    role,
+                    content,
+                    generated_by,
+                    model,
+                    warning,
+                    json.dumps(citations or [], ensure_ascii=False),
+                    timestamp,
+                ),
+            )
+            conn.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (timestamp, conversation_id),
+            )
+            conn.commit()
+        return self.get_message(message_id) or {}
+
+    def get_message(self, message_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        if not row:
+            return None
+        message = dict(row)
+        try:
+            message["citations"] = json.loads(message.pop("citations_json", "[]"))
+        except json.JSONDecodeError:
+            message["citations"] = []
+        return message
+
+    def list_messages(self, conversation_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
+                (conversation_id,),
+            ).fetchall()
+        messages = []
+        for row in rows:
+            message = dict(row)
+            try:
+                message["citations"] = json.loads(message.pop("citations_json", "[]"))
+            except json.JSONDecodeError:
+                message["citations"] = []
+            messages.append(message)
+        return messages
+
+    def delete_conversation(self, conversation_id: str, user_id: str) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM conversations WHERE id = ? AND user_id = ?",
+                (conversation_id, user_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def create_collab_page(self, *, kb_id: str, user_id: str, title: str) -> dict[str, Any]:
+        page_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO collab_pages(id, kb_id, title, created_by, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (page_id, kb_id, title, user_id, timestamp, timestamp),
+            )
+            conn.commit()
+        return self.get_collab_page(page_id) or {}
+
+    def get_collab_page(self, page_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM collab_pages WHERE id = ?", (page_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_collab_pages(self, kb_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT p.*, u.email AS creator_email FROM collab_pages p "
+                "JOIN users u ON u.id = p.created_by "
+                "WHERE p.kb_id = ? ORDER BY p.updated_at DESC",
+                (kb_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def touch_collab_page(self, page_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE collab_pages SET updated_at = ? WHERE id = ?",
+                (now_iso(), page_id),
+            )
+            conn.commit()
+
+    def get_workspace_model_config(self, workspace_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM workspace_model_configs WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_workspace_model_config(
+        self,
+        *,
+        workspace_id: str,
+        user_id: str,
+        llm_base_url: str,
+        llm_model: str,
+        llm_api_key_encrypted: str,
+        embedding_base_url: str,
+        embedding_model: str,
+        embedding_api_key_encrypted: str,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO workspace_model_configs("
+                "workspace_id, llm_base_url, llm_model, llm_api_key_encrypted, "
+                "embedding_base_url, embedding_model, embedding_api_key_encrypted, "
+                "updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(workspace_id) DO UPDATE SET "
+                "llm_base_url = excluded.llm_base_url, "
+                "llm_model = excluded.llm_model, "
+                "llm_api_key_encrypted = excluded.llm_api_key_encrypted, "
+                "embedding_base_url = excluded.embedding_base_url, "
+                "embedding_model = excluded.embedding_model, "
+                "embedding_api_key_encrypted = excluded.embedding_api_key_encrypted, "
+                "updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+                (
+                    workspace_id,
+                    llm_base_url,
+                    llm_model,
+                    llm_api_key_encrypted,
+                    embedding_base_url,
+                    embedding_model,
+                    embedding_api_key_encrypted,
+                    user_id,
+                    now_iso(),
+                ),
+            )
+            conn.commit()
+
+    def publish_document(
+        self,
+        *,
+        document_id: str,
+        units: Iterable[dict[str, Any]],
+        chunks: Iterable[dict[str, Any]],
+        unit_count: int,
+        warnings: list[str] | None = None,
+        logical_key: str | None = None,
+    ) -> None:
+        chunk_list = list(chunks)
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
+            conn.executemany(
+                "INSERT INTO chunks(id, document_id, kb_id, chunk_index, text, location, "
+                "page_number, slide_number, sheet_name, search_tokens, embedding, "
+                "embedding_source, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        chunk["id"],
+                        document_id,
+                        chunk["kb_id"],
+                        chunk["chunk_index"],
+                        chunk["text"],
+                        chunk["location"],
+                        chunk.get("page_number"),
+                        chunk.get("slide_number"),
+                        chunk.get("sheet_name"),
+                        json.dumps(chunk["search_tokens"], ensure_ascii=False),
+                        json.dumps(chunk.get("embedding", []), separators=(",", ":")),
+                        chunk.get("embedding_source", "local_hash_v1"),
+                        timestamp,
+                    )
+                    for chunk in chunk_list
+                ],
+            )
+            if logical_key is not None:
+                conn.execute(
+                    "UPDATE documents SET is_current = 0 "
+                    "WHERE kb_id = (SELECT kb_id FROM documents WHERE id = ?) "
+                    "AND logical_key = ? AND id <> ?",
+                    (document_id, logical_key, document_id),
+                )
+            conn.execute(
+                "UPDATE documents SET status = 'ready', error = '', unit_count = ?, "
+                "chunk_count = ?, warnings_json = ?, "
+                "is_current = CASE WHEN ? THEN 1 ELSE is_current END "
+                "WHERE id = ?",
+                (
+                    unit_count,
+                    len(chunk_list),
+                    json.dumps(warnings or [], ensure_ascii=False),
+                    1 if logical_key is not None else 0,
+                    document_id,
+                ),
+            )
+            conn.commit()
+
+    def delete_document(self, document_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+            conn.commit()
+
+    def list_chunks_for_kb(self, kb_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT c.*, d.name AS document_name FROM chunks c "
+                "JOIN documents d ON d.id = c.document_id "
+                "WHERE c.kb_id = ? AND d.status = 'ready' AND d.is_current = 1",
+                (kb_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_audit_event(
+        self,
+        *,
+        user_id: str | None,
+        action: str,
+        resource_type: str,
+        resource_id: str,
+        metadata: dict[str, Any] | None = None,
+        workspace_id: str | None = None,
+    ) -> None:
+        with self.connect() as conn:
+            resolved_workspace = workspace_id
+            if not resolved_workspace:
+                if resource_type == "workspace":
+                    resolved_workspace = resource_id
+                elif resource_type == "knowledge_base":
+                    row = conn.execute(
+                        "SELECT workspace_id FROM knowledge_bases WHERE id = ?",
+                        (resource_id,),
+                    ).fetchone()
+                    resolved_workspace = row["workspace_id"] if row else None
+                elif resource_type in {"document", "collab_page"}:
+                    table = "documents" if resource_type == "document" else "collab_pages"
+                    row = conn.execute(
+                        f"SELECT kb.workspace_id FROM {table} resource "
+                        "JOIN knowledge_bases kb ON kb.id = resource.kb_id WHERE resource.id = ?",
+                        (resource_id,),
+                    ).fetchone()
+                    resolved_workspace = row["workspace_id"] if row else None
+            conn.execute(
+                "INSERT INTO audit_events(id, user_id, workspace_id, action, resource_type, "
+                "resource_id, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    new_id(),
+                    user_id,
+                    resolved_workspace,
+                    action,
+                    resource_type,
+                    resource_id,
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                    now_iso(),
+                ),
+            )
+            conn.commit()
+
+    def get_workspace_admin_overview(self, workspace_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            members = conn.execute(
+                "SELECT COUNT(*) AS value FROM workspace_members WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()["value"]
+            knowledge_bases = conn.execute(
+                "SELECT COUNT(*) AS value FROM knowledge_bases WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()["value"]
+            documents = conn.execute(
+                "SELECT COUNT(*) AS value FROM documents d "
+                "JOIN knowledge_bases kb ON kb.id = d.kb_id "
+                "WHERE kb.workspace_id = ? AND d.is_current = 1",
+                (workspace_id,),
+            ).fetchone()["value"]
+            storage = conn.execute(
+                "SELECT COALESCE(SUM(d.size_bytes), 0) AS value FROM documents d "
+                "JOIN knowledge_bases kb ON kb.id = d.kb_id WHERE kb.workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()["value"]
+            failed_jobs = conn.execute(
+                "SELECT COUNT(*) AS value FROM jobs j "
+                "JOIN workspace_members wm ON wm.user_id = j.user_id "
+                "WHERE wm.workspace_id = ? AND j.status = 'failed'",
+                (workspace_id,),
+            ).fetchone()["value"]
+            questions = conn.execute(
+                "SELECT COUNT(*) AS value FROM messages m "
+                "JOIN conversations c ON c.id = m.conversation_id "
+                "JOIN knowledge_bases kb ON kb.id = c.kb_id "
+                "WHERE kb.workspace_id = ? AND m.role = 'user'",
+                (workspace_id,),
+            ).fetchone()["value"]
+        return {
+            "members": members,
+            "knowledge_bases": knowledge_bases,
+            "documents": documents,
+            "storage_bytes": storage,
+            "failed_jobs": failed_jobs,
+            "questions": questions,
+        }
+
+    def list_workspace_audit_events(
+        self,
+        workspace_id: str,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT a.*, u.email AS actor_email FROM audit_events a "
+                "LEFT JOIN users u ON u.id = a.user_id "
+                "WHERE a.workspace_id = ? ORDER BY a.created_at DESC LIMIT ?",
+                (workspace_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]

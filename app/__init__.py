@@ -1,0 +1,2 @@
+"""Zhihui KnowledgeHub application package."""
+

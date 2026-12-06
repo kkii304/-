@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8,<10
+playwright>=1.50,<2
+moto[s3]>=5,<6

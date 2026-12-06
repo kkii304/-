@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import os
+import secrets
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+BASE_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BASE_DIR / ".env")
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_path(name: str, default: Path) -> Path:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    path = Path(value)
+    return path if path.is_absolute() else (BASE_DIR / path).resolve()
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_name: str
+    app_env: str
+    host: str
+    port: int
+    data_dir: Path
+    db_path: Path
+    database_url: str
+    s3_bucket: str
+    s3_endpoint_url: str
+    s3_region: str
+    s3_access_key_id: str
+    s3_secret_access_key: str
+    upload_dir: Path
+    cookie_secure: bool
+    session_ttl_hours: int
+    llm_base_url: str
+    llm_api_key: str
+    llm_model: str
+    llm_timeout_seconds: int
+    ocr_backend: str
+    ocr_language: str
+    ocr_timeout_seconds: int
+    ocr_max_pages: int
+    seven_zip_path: str
+    embedding_base_url: str
+    embedding_api_key: str
+    embedding_model: str
+    embedding_timeout_seconds: int
+    collab_enabled: bool
+    collab_port: int
+    collab_ws_url: str
+    collab_secret: str
+    app_public_url: str
+    require_email_verification: bool
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str
+    smtp_from: str
+    smtp_use_tls: bool
+    sms_webhook_url: str
+    sms_api_key: str
+    phone_code_ttl_seconds: int
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        data_dir = _env_path("DATA_DIR", BASE_DIR / "data")
+        return cls(
+            app_name=os.getenv("APP_NAME", "知汇 KnowledgeHub"),
+            app_env=os.getenv("APP_ENV", "development"),
+            host=os.getenv("HOST", "127.0.0.1"),
+            port=int(os.getenv("PORT", "8000")),
+            data_dir=data_dir,
+            db_path=data_dir / "zhihui.db",
+            database_url=os.getenv("DATABASE_URL", "").strip(),
+            s3_bucket=os.getenv("S3_BUCKET", "").strip(),
+            s3_endpoint_url=os.getenv("S3_ENDPOINT_URL", "").strip(),
+            s3_region=os.getenv("S3_REGION", "auto").strip(),
+            s3_access_key_id=os.getenv("S3_ACCESS_KEY_ID", "").strip(),
+            s3_secret_access_key=os.getenv("S3_SECRET_ACCESS_KEY", "").strip(),
+            upload_dir=data_dir / "uploads",
+            cookie_secure=_env_bool("COOKIE_SECURE", False),
+            session_ttl_hours=int(os.getenv("SESSION_TTL_HOURS", "168")),
+            llm_base_url=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+            llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
+            llm_model=os.getenv("LLM_MODEL", "").strip(),
+            llm_timeout_seconds=int(os.getenv("LLM_TIMEOUT_SECONDS", "60")),
+            ocr_backend=os.getenv("OCR_BACKEND", "auto").strip().lower(),
+            ocr_language=os.getenv("OCR_LANGUAGE", "").strip(),
+            ocr_timeout_seconds=int(os.getenv("OCR_TIMEOUT_SECONDS", "120")),
+            ocr_max_pages=int(os.getenv("OCR_MAX_PAGES", "300")),
+            seven_zip_path=os.getenv("SEVEN_ZIP_PATH", "").strip(),
+            embedding_base_url=os.getenv("EMBEDDING_BASE_URL", "").strip().rstrip("/"),
+            embedding_api_key=os.getenv("EMBEDDING_API_KEY", "").strip(),
+            embedding_model=os.getenv("EMBEDDING_MODEL", "").strip(),
+            embedding_timeout_seconds=int(os.getenv("EMBEDDING_TIMEOUT_SECONDS", "60")),
+            collab_enabled=_env_bool("COLLAB_ENABLED", True),
+            collab_port=int(os.getenv("COLLAB_PORT", "8090")),
+            collab_ws_url=os.getenv("COLLAB_WS_URL", "").strip(),
+            collab_secret=os.getenv("COLLAB_SECRET", "").strip()
+            or secrets.token_urlsafe(32),
+            app_public_url=os.getenv(
+                "APP_PUBLIC_URL", "http://127.0.0.1:8000"
+            ).strip().rstrip("/"),
+            require_email_verification=_env_bool(
+                "REQUIRE_EMAIL_VERIFICATION", False
+            ),
+            smtp_host=os.getenv("SMTP_HOST", "").strip(),
+            smtp_port=int(os.getenv("SMTP_PORT", "587")),
+            smtp_username=os.getenv("SMTP_USERNAME", "").strip(),
+            smtp_password=os.getenv("SMTP_PASSWORD", ""),
+            smtp_from=os.getenv("SMTP_FROM", "").strip(),
+            smtp_use_tls=_env_bool("SMTP_USE_TLS", True),
+            sms_webhook_url=os.getenv("SMS_WEBHOOK_URL", "").strip(),
+            sms_api_key=os.getenv("SMS_API_KEY", "").strip(),
+            phone_code_ttl_seconds=int(os.getenv("PHONE_CODE_TTL_SECONDS", "300")),
+        )
+
+    def ensure_directories(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.upload_dir.mkdir(parents=True, exist_ok=True)
+
+
+DEFAULT_SETTINGS = Settings.from_env()
+

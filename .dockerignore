@@ -1,0 +1,12 @@
+.venv
+data
+.smoke_data
+.pytest_cache
+__pycache__
+*.pyc
+node_modules
+collab/node_modules
+*.png
+*.pdf
+*.docx
+

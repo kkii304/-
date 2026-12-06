@@ -1,0 +1,523 @@
+{
+  "summary": {
+    "dataset": "seed_v1",
+    "document_count": 12,
+    "query_count": 20,
+    "recall_at_5": 1.0,
+    "mrr": 0.925,
+    "keyword_hit_rate": 1.0,
+    "by_category": {
+      "faq": 1.0,
+      "meeting": 1.0,
+      "policy": 1.0,
+      "security": 1.0,
+      "single_doc": 1.0,
+      "study": 1.0,
+      "table": 1.0,
+      "version_conflict": 1.0
+    }
+  },
+  "results": [
+    {
+      "id": "q001",
+      "category": "single_doc",
+      "question": "2026年一线城市住宿标准是多少？",
+      "expected_docs": [
+        "01_travel_policy_2026.md"
+      ],
+      "expected_keywords": [
+        "650"
+      ],
+      "returned_docs": [
+        "02_travel_policy_2025.md",
+        "01_travel_policy_2026.md",
+        "10_meeting_minutes.md",
+        "04_project_review.md",
+        "07_security_policy.md",
+        "08_budget.md",
+        "11_llm_policy.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 0.5,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q002",
+      "category": "single_doc",
+      "question": "报销需要在行程结束后几天内提交？",
+      "expected_docs": [
+        "01_travel_policy_2026.md"
+      ],
+      "expected_keywords": [
+        "15"
+      ],
+      "returned_docs": [
+        "02_travel_policy_2025.md",
+        "01_travel_policy_2026.md",
+        "05_course_rag.md",
+        "11_llm_policy.md",
+        "06_exam_notice.md",
+        "08_budget.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 0.5,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q003",
+      "category": "version_conflict",
+      "question": "2025年和2026年的住宿标准有什么变化？",
+      "expected_docs": [
+        "01_travel_policy_2026.md",
+        "02_travel_policy_2025.md"
+      ],
+      "expected_keywords": [
+        "500",
+        "650"
+      ],
+      "returned_docs": [
+        "02_travel_policy_2025.md",
+        "01_travel_policy_2026.md",
+        "10_meeting_minutes.md",
+        "04_project_review.md",
+        "07_security_policy.md",
+        "08_budget.md",
+        "03_project_plan.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q004",
+      "category": "single_doc",
+      "question": "星河项目什么时候发布？",
+      "expected_docs": [
+        "03_project_plan.md",
+        "04_project_review.md"
+      ],
+      "expected_keywords": [
+        "3 月 15 日"
+      ],
+      "returned_docs": [
+        "03_project_plan.md",
+        "04_project_review.md",
+        "08_budget.md",
+        "10_meeting_minutes.md",
+        "11_llm_policy.md",
+        "09_customer_faq.md",
+        "12_student_study.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q005",
+      "category": "single_doc",
+      "question": "星河项目负责人是谁？",
+      "expected_docs": [
+        "03_project_plan.md",
+        "04_project_review.md"
+      ],
+      "expected_keywords": [
+        "林晓"
+      ],
+      "returned_docs": [
+        "03_project_plan.md",
+        "04_project_review.md",
+        "01_travel_policy_2026.md",
+        "08_budget.md",
+        "02_travel_policy_2025.md",
+        "10_meeting_minutes.md",
+        "12_student_study.md",
+        "06_exam_notice.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q006",
+      "category": "single_doc",
+      "question": "灰度发布分为哪几个阶段？",
+      "expected_docs": [
+        "03_project_plan.md"
+      ],
+      "expected_keywords": [
+        "5%",
+        "20%",
+        "50%"
+      ],
+      "returned_docs": [
+        "03_project_plan.md",
+        "10_meeting_minutes.md",
+        "12_student_study.md",
+        "11_llm_policy.md",
+        "08_budget.md",
+        "01_travel_policy_2026.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q007",
+      "category": "single_doc",
+      "question": "当前项目还有哪些阻塞项？",
+      "expected_docs": [
+        "04_project_review.md"
+      ],
+      "expected_keywords": [
+        "知识库级权限",
+        "实时协同编辑"
+      ],
+      "returned_docs": [
+        "04_project_review.md",
+        "08_budget.md",
+        "03_project_plan.md",
+        "09_customer_faq.md",
+        "12_student_study.md",
+        "10_meeting_minutes.md",
+        "07_security_policy.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q008",
+      "category": "single_doc",
+      "question": "RAG系统通常如何组合检索方法？",
+      "expected_docs": [
+        "05_course_rag.md"
+      ],
+      "expected_keywords": [
+        "关键词",
+        "向量"
+      ],
+      "returned_docs": [
+        "05_course_rag.md",
+        "07_security_policy.md",
+        "03_project_plan.md",
+        "09_customer_faq.md",
+        "01_travel_policy_2026.md",
+        "10_meeting_minutes.md",
+        "06_exam_notice.md",
+        "11_llm_policy.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q009",
+      "category": "single_doc",
+      "question": "人工智能期末考试在哪里举行？",
+      "expected_docs": [
+        "06_exam_notice.md"
+      ],
+      "expected_keywords": [
+        "A302"
+      ],
+      "returned_docs": [
+        "06_exam_notice.md",
+        "12_student_study.md",
+        "03_project_plan.md",
+        "08_budget.md",
+        "10_meeting_minutes.md",
+        "02_travel_policy_2025.md",
+        "04_project_review.md",
+        "09_customer_faq.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q010",
+      "category": "single_doc",
+      "question": "考试可以携带什么纸？",
+      "expected_docs": [
+        "06_exam_notice.md"
+      ],
+      "expected_keywords": [
+        "A4"
+      ],
+      "returned_docs": [
+        "06_exam_notice.md",
+        "11_llm_policy.md",
+        "09_customer_faq.md",
+        "12_student_study.md",
+        "07_security_policy.md",
+        "04_project_review.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q011",
+      "category": "security",
+      "question": "管理员能直接查看员工个人私有库正文吗？",
+      "expected_docs": [
+        "07_security_policy.md",
+        "10_meeting_minutes.md"
+      ],
+      "expected_keywords": [
+        "不能",
+        "不得"
+      ],
+      "returned_docs": [
+        "10_meeting_minutes.md",
+        "07_security_policy.md",
+        "01_travel_policy_2026.md",
+        "03_project_plan.md",
+        "04_project_review.md",
+        "11_llm_policy.md",
+        "02_travel_policy_2025.md",
+        "09_customer_faq.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q012",
+      "category": "security",
+      "question": "发现跨租户访问后需要多久完成复盘？",
+      "expected_docs": [
+        "07_security_policy.md"
+      ],
+      "expected_keywords": [
+        "24 小时"
+      ],
+      "returned_docs": [
+        "07_security_policy.md",
+        "10_meeting_minutes.md",
+        "03_project_plan.md",
+        "12_student_study.md",
+        "04_project_review.md",
+        "11_llm_policy.md",
+        "05_course_rag.md",
+        "06_exam_notice.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q013",
+      "category": "table",
+      "question": "2027年产品总预算是多少？",
+      "expected_docs": [
+        "08_budget.md"
+      ],
+      "expected_keywords": [
+        "470,000"
+      ],
+      "returned_docs": [
+        "08_budget.md",
+        "03_project_plan.md",
+        "06_exam_notice.md",
+        "02_travel_policy_2025.md",
+        "01_travel_policy_2026.md",
+        "10_meeting_minutes.md",
+        "04_project_review.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q014",
+      "category": "table",
+      "question": "OCR和模型调用预算是多少？",
+      "expected_docs": [
+        "08_budget.md"
+      ],
+      "expected_keywords": [
+        "180,000"
+      ],
+      "returned_docs": [
+        "08_budget.md",
+        "11_llm_policy.md",
+        "04_project_review.md",
+        "05_course_rag.md",
+        "07_security_policy.md",
+        "02_travel_policy_2025.md",
+        "03_project_plan.md",
+        "01_travel_policy_2026.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q015",
+      "category": "faq",
+      "question": "支持哪些压缩包格式？",
+      "expected_docs": [
+        "09_customer_faq.md"
+      ],
+      "expected_keywords": [
+        "ZIP",
+        "7Z",
+        "RAR"
+      ],
+      "returned_docs": [
+        "09_customer_faq.md",
+        "03_project_plan.md",
+        "05_course_rag.md",
+        "07_security_policy.md",
+        "11_llm_policy.md",
+        "04_project_review.md",
+        "06_exam_notice.md",
+        "08_budget.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q016",
+      "category": "faq",
+      "question": "回答没有依据时系统会怎样？",
+      "expected_docs": [
+        "09_customer_faq.md"
+      ],
+      "expected_keywords": [
+        "没有找到足够依据"
+      ],
+      "returned_docs": [
+        "09_customer_faq.md",
+        "05_course_rag.md",
+        "04_project_review.md",
+        "07_security_policy.md",
+        "11_llm_policy.md",
+        "01_travel_policy_2026.md",
+        "08_budget.md",
+        "03_project_plan.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q017",
+      "category": "meeting",
+      "question": "第二阶段为什么要改上传处理方式？",
+      "expected_docs": [
+        "10_meeting_minutes.md"
+      ],
+      "expected_keywords": [
+        "后台任务",
+        "排队"
+      ],
+      "returned_docs": [
+        "03_project_plan.md",
+        "10_meeting_minutes.md",
+        "09_customer_faq.md",
+        "12_student_study.md",
+        "04_project_review.md",
+        "07_security_policy.md",
+        "06_exam_notice.md",
+        "05_course_rag.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 0.5,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q018",
+      "category": "meeting",
+      "question": "谁负责检索评测？",
+      "expected_docs": [
+        "10_meeting_minutes.md"
+      ],
+      "expected_keywords": [
+        "周宁"
+      ],
+      "returned_docs": [
+        "10_meeting_minutes.md",
+        "06_exam_notice.md",
+        "03_project_plan.md",
+        "11_llm_policy.md",
+        "01_travel_policy_2026.md",
+        "02_travel_policy_2025.md",
+        "07_security_policy.md",
+        "05_course_rag.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q019",
+      "category": "policy",
+      "question": "严格模式和扩展模式有什么区别？",
+      "expected_docs": [
+        "11_llm_policy.md",
+        "05_course_rag.md"
+      ],
+      "expected_keywords": [
+        "资料依据",
+        "模型补充"
+      ],
+      "returned_docs": [
+        "11_llm_policy.md",
+        "09_customer_faq.md",
+        "08_budget.md",
+        "06_exam_notice.md",
+        "05_course_rag.md",
+        "07_security_policy.md",
+        "12_student_study.md",
+        "04_project_review.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q020",
+      "category": "study",
+      "question": "考试前三天应该做什么？",
+      "expected_docs": [
+        "12_student_study.md"
+      ],
+      "expected_keywords": [
+        "停止学习新章节"
+      ],
+      "returned_docs": [
+        "12_student_study.md",
+        "06_exam_notice.md",
+        "03_project_plan.md",
+        "09_customer_faq.md",
+        "07_security_policy.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    }
+  ]
+}

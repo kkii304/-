@@ -1,0 +1,21 @@
+{"id":"q001","category":"single_doc","question":"2026年一线城市住宿标准是多少？","expected_docs":["01_travel_policy_2026.md"],"expected_keywords":["650"]}
+{"id":"q002","category":"single_doc","question":"报销需要在行程结束后几天内提交？","expected_docs":["01_travel_policy_2026.md"],"expected_keywords":["15"]}
+{"id":"q003","category":"version_conflict","question":"2025年和2026年的住宿标准有什么变化？","expected_docs":["01_travel_policy_2026.md","02_travel_policy_2025.md"],"expected_keywords":["500","650"]}
+{"id":"q004","category":"single_doc","question":"星河项目什么时候发布？","expected_docs":["03_project_plan.md","04_project_review.md"],"expected_keywords":["3 月 15 日"]}
+{"id":"q005","category":"single_doc","question":"星河项目负责人是谁？","expected_docs":["03_project_plan.md","04_project_review.md"],"expected_keywords":["林晓"]}
+{"id":"q006","category":"single_doc","question":"灰度发布分为哪几个阶段？","expected_docs":["03_project_plan.md"],"expected_keywords":["5%","20%","50%"]}
+{"id":"q007","category":"single_doc","question":"当前项目还有哪些阻塞项？","expected_docs":["04_project_review.md"],"expected_keywords":["知识库级权限","实时协同编辑"]}
+{"id":"q008","category":"single_doc","question":"RAG系统通常如何组合检索方法？","expected_docs":["05_course_rag.md"],"expected_keywords":["关键词","向量"]}
+{"id":"q009","category":"single_doc","question":"人工智能期末考试在哪里举行？","expected_docs":["06_exam_notice.md"],"expected_keywords":["A302"]}
+{"id":"q010","category":"single_doc","question":"考试可以携带什么纸？","expected_docs":["06_exam_notice.md"],"expected_keywords":["A4"]}
+{"id":"q011","category":"security","question":"管理员能直接查看员工个人私有库正文吗？","expected_docs":["07_security_policy.md","10_meeting_minutes.md"],"expected_keywords":["不能","不得"]}
+{"id":"q012","category":"security","question":"发现跨租户访问后需要多久完成复盘？","expected_docs":["07_security_policy.md"],"expected_keywords":["24 小时"]}
+{"id":"q013","category":"table","question":"2027年产品总预算是多少？","expected_docs":["08_budget.md"],"expected_keywords":["470,000"]}
+{"id":"q014","category":"table","question":"OCR和模型调用预算是多少？","expected_docs":["08_budget.md"],"expected_keywords":["180,000"]}
+{"id":"q015","category":"faq","question":"支持哪些压缩包格式？","expected_docs":["09_customer_faq.md"],"expected_keywords":["ZIP","7Z","RAR"]}
+{"id":"q016","category":"faq","question":"回答没有依据时系统会怎样？","expected_docs":["09_customer_faq.md"],"expected_keywords":["没有找到足够依据"]}
+{"id":"q017","category":"meeting","question":"第二阶段为什么要改上传处理方式？","expected_docs":["10_meeting_minutes.md"],"expected_keywords":["后台任务","排队"]}
+{"id":"q018","category":"meeting","question":"谁负责检索评测？","expected_docs":["10_meeting_minutes.md"],"expected_keywords":["周宁"]}
+{"id":"q019","category":"policy","question":"严格模式和扩展模式有什么区别？","expected_docs":["11_llm_policy.md","05_course_rag.md"],"expected_keywords":["资料依据","模型补充"]}
+{"id":"q020","category":"study","question":"考试前三天应该做什么？","expected_docs":["12_student_study.md"],"expected_keywords":["停止学习新章节"]}
+

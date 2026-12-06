@@ -1,0 +1,48 @@
+{
+  "name": "zhihui-desktop",
+  "version": "0.5.0",
+  "description": "知汇 KnowledgeHub 多端私有知识库客户端",
+  "author": "Zhihui Product Team",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis portable",
+    "build:mac": "electron-builder --mac dmg"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.zhihui.knowledgehub",
+    "productName": "知汇",
+    "asar": true,
+    "files": [
+      "main.js",
+      "preload.js",
+      "connect.html",
+      "icon.ico",
+      "icon.png"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "icon": "icon.ico",
+      "target": ["nsis", "portable"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "mac": {
+      "icon": "icon.png",
+      "category": "public.app-category.productivity",
+      "target": ["dmg"]
+    }
+  }
+}
+

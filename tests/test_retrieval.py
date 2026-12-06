@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import json
+
+from app.embeddings import cosine_similarity, local_embedding
+from app.retrieval import bm25_search, hybrid_search, tokenize
+
+
+def test_chinese_bigram_tokenization():
+    tokens = tokenize("项目发布日期是什么")
+    assert "项目" in tokens
+    assert "发布" in tokens
+    assert "日期" in tokens
+
+
+def test_bm25_ranks_matching_chunk_first():
+    chunks = [
+        {
+            "id": "1",
+            "document_id": "d1",
+            "document_name": "课程.txt",
+            "text": "这节课介绍学习方法。",
+            "location": "全文",
+            "search_tokens": '["学习", "方法"]',
+        },
+        {
+            "id": "2",
+            "document_id": "d2",
+            "document_name": "制度.txt",
+            "text": "差旅报销标准为每天三百元。",
+            "location": "第 1 条",
+            "search_tokens": '["差旅", "报销", "标准"]',
+        },
+    ]
+    results = bm25_search(chunks, "差旅报销标准是多少", top_k=2)
+    assert results
+    assert results[0]["id"] == "2"
+
+
+def test_local_embedding_is_normalized_and_deterministic():
+    first = local_embedding("差旅报销标准")
+    second = local_embedding("差旅报销标准")
+    assert first == second
+    assert abs(sum(value * value for value in first) - 1.0) < 1e-9
+    assert cosine_similarity(first, second) > 0.999
+
+
+def test_hybrid_search_can_rank_with_vector_signal():
+    chunks = [
+        {
+            "id": "vector",
+            "document_id": "d1",
+            "document_name": "资料一.txt",
+            "text": "完全不同的文字内容",
+            "location": "全文",
+            "search_tokens": "[]",
+            "embedding": json.dumps([1.0, 0.0]),
+            "embedding_source": "local_hash_v1",
+        },
+        {
+            "id": "other",
+            "document_id": "d2",
+            "document_name": "资料二.txt",
+            "text": "另一个段落",
+            "location": "全文",
+            "search_tokens": "[]",
+            "embedding": json.dumps([0.0, 1.0]),
+            "embedding_source": "local_hash_v1",
+        },
+    ]
+    results = hybrid_search(
+        chunks,
+        "没有词面命中的问题",
+        query_embedding=[1.0, 0.0],
+        query_source="local_hash_v1",
+        top_k=2,
+    )
+    assert results[0]["id"] == "vector"
+    assert results[0]["vector_rank"] == 1
+

@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+import base64
+import os
+from dataclasses import replace
+from pathlib import Path
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from .config import Settings
+from .db import Database
+
+
+def _fernet(settings: Settings) -> Fernet:
+    path = settings.data_dir / ".model_secret"
+    if path.exists():
+        key = path.read_bytes()
+    else:
+        key = base64.urlsafe_b64encode(os.urandom(32))
+        path.write_bytes(key)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return Fernet(key)
+
+
+def encrypt_secret(value: str, settings: Settings) -> str:
+    if not value:
+        return ""
+    return _fernet(settings).encrypt(value.encode("utf-8")).decode("ascii")
+
+
+def decrypt_secret(value: str, settings: Settings) -> str:
+    if not value:
+        return ""
+    try:
+        return _fernet(settings).decrypt(value.encode("ascii")).decode("utf-8")
+    except (InvalidToken, ValueError):
+        return ""
+
+
+def effective_settings(
+    database: Database,
+    settings: Settings,
+    workspace_id: str,
+) -> Settings:
+    config = database.get_workspace_model_config(workspace_id)
+    if not config:
+        return settings
+    llm_key = decrypt_secret(config["llm_api_key_encrypted"], settings)
+    embedding_key = decrypt_secret(config["embedding_api_key_encrypted"], settings)
+    return replace(
+        settings,
+        llm_base_url=(config["llm_base_url"] or settings.llm_base_url).rstrip("/"),
+        llm_model=config["llm_model"] or settings.llm_model,
+        llm_api_key=llm_key or settings.llm_api_key,
+        embedding_base_url=(
+            config["embedding_base_url"] or settings.embedding_base_url
+        ).rstrip("/"),
+        embedding_model=config["embedding_model"] or settings.embedding_model,
+        embedding_api_key=embedding_key or settings.embedding_api_key,
+    )
