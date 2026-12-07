@@ -2,9 +2,9 @@
   "summary": {
     "dataset": "seed_v1",
     "document_count": 12,
-    "query_count": 20,
+    "query_count": 21,
     "recall_at_5": 1.0,
-    "mrr": 0.925,
+    "mrr": 0.9524,
     "keyword_hit_rate": 1.0,
     "by_category": {
       "faq": 1.0,
@@ -14,6 +14,7 @@
       "single_doc": 1.0,
       "study": 1.0,
       "table": 1.0,
+      "technical": 1.0,
       "version_conflict": 1.0
     }
   },
@@ -29,16 +30,13 @@
         "650"
       ],
       "returned_docs": [
-        "02_travel_policy_2025.md",
         "01_travel_policy_2026.md",
+        "02_travel_policy_2025.md",
         "10_meeting_minutes.md",
-        "04_project_review.md",
-        "07_security_policy.md",
-        "08_budget.md",
-        "11_llm_policy.md"
+        "04_project_review.md"
       ],
       "recall_at_5": true,
-      "reciprocal_rank": 0.5,
+      "reciprocal_rank": 1.0,
       "keyword_hit": true,
       "generated_by": "local_extractive"
     },
@@ -54,11 +52,7 @@
       ],
       "returned_docs": [
         "02_travel_policy_2025.md",
-        "01_travel_policy_2026.md",
-        "05_course_rag.md",
-        "11_llm_policy.md",
-        "06_exam_notice.md",
-        "08_budget.md"
+        "01_travel_policy_2026.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 0.5,
@@ -81,10 +75,7 @@
         "02_travel_policy_2025.md",
         "01_travel_policy_2026.md",
         "10_meeting_minutes.md",
-        "04_project_review.md",
-        "07_security_policy.md",
-        "08_budget.md",
-        "03_project_plan.md"
+        "04_project_review.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -107,9 +98,7 @@
         "04_project_review.md",
         "08_budget.md",
         "10_meeting_minutes.md",
-        "11_llm_policy.md",
-        "09_customer_faq.md",
-        "12_student_study.md"
+        "11_llm_policy.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -131,11 +120,9 @@
         "03_project_plan.md",
         "04_project_review.md",
         "01_travel_policy_2026.md",
-        "08_budget.md",
         "02_travel_policy_2025.md",
-        "10_meeting_minutes.md",
-        "12_student_study.md",
-        "06_exam_notice.md"
+        "08_budget.md",
+        "10_meeting_minutes.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -158,9 +145,8 @@
         "03_project_plan.md",
         "10_meeting_minutes.md",
         "12_student_study.md",
-        "11_llm_policy.md",
         "08_budget.md",
-        "01_travel_policy_2026.md"
+        "11_llm_policy.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -181,11 +167,7 @@
       "returned_docs": [
         "04_project_review.md",
         "08_budget.md",
-        "03_project_plan.md",
-        "09_customer_faq.md",
-        "12_student_study.md",
-        "10_meeting_minutes.md",
-        "07_security_policy.md"
+        "03_project_plan.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -207,9 +189,8 @@
         "05_course_rag.md",
         "07_security_policy.md",
         "03_project_plan.md",
-        "09_customer_faq.md",
-        "01_travel_policy_2026.md",
         "10_meeting_minutes.md",
+        "01_travel_policy_2026.md",
         "06_exam_notice.md",
         "11_llm_policy.md"
       ],
@@ -230,13 +211,7 @@
       ],
       "returned_docs": [
         "06_exam_notice.md",
-        "12_student_study.md",
-        "03_project_plan.md",
-        "08_budget.md",
-        "10_meeting_minutes.md",
-        "02_travel_policy_2025.md",
-        "04_project_review.md",
-        "09_customer_faq.md"
+        "12_student_study.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -255,11 +230,8 @@
       ],
       "returned_docs": [
         "06_exam_notice.md",
-        "11_llm_policy.md",
-        "09_customer_faq.md",
         "12_student_study.md",
-        "07_security_policy.md",
-        "04_project_review.md"
+        "07_security_policy.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -282,9 +254,9 @@
         "10_meeting_minutes.md",
         "07_security_policy.md",
         "01_travel_policy_2026.md",
-        "03_project_plan.md",
         "04_project_review.md",
         "11_llm_policy.md",
+        "03_project_plan.md",
         "02_travel_policy_2025.md",
         "09_customer_faq.md"
       ],
@@ -305,13 +277,10 @@
       ],
       "returned_docs": [
         "07_security_policy.md",
-        "10_meeting_minutes.md",
         "03_project_plan.md",
+        "10_meeting_minutes.md",
         "12_student_study.md",
-        "04_project_review.md",
-        "11_llm_policy.md",
-        "05_course_rag.md",
-        "06_exam_notice.md"
+        "04_project_review.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -332,10 +301,9 @@
         "08_budget.md",
         "03_project_plan.md",
         "06_exam_notice.md",
-        "02_travel_policy_2025.md",
         "01_travel_policy_2026.md",
-        "10_meeting_minutes.md",
-        "04_project_review.md"
+        "02_travel_policy_2025.md",
+        "10_meeting_minutes.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -354,12 +322,12 @@
       ],
       "returned_docs": [
         "08_budget.md",
-        "11_llm_policy.md",
         "04_project_review.md",
-        "05_course_rag.md",
-        "07_security_policy.md",
-        "02_travel_policy_2025.md",
         "03_project_plan.md",
+        "07_security_policy.md",
+        "11_llm_policy.md",
+        "05_course_rag.md",
+        "02_travel_policy_2025.md",
         "01_travel_policy_2026.md"
       ],
       "recall_at_5": true,
@@ -381,13 +349,11 @@
       ],
       "returned_docs": [
         "09_customer_faq.md",
+        "07_security_policy.md",
         "03_project_plan.md",
         "05_course_rag.md",
-        "07_security_policy.md",
         "11_llm_policy.md",
-        "04_project_review.md",
-        "06_exam_notice.md",
-        "08_budget.md"
+        "04_project_review.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -407,12 +373,9 @@
       "returned_docs": [
         "09_customer_faq.md",
         "05_course_rag.md",
-        "04_project_review.md",
         "07_security_policy.md",
         "11_llm_policy.md",
-        "01_travel_policy_2026.md",
-        "08_budget.md",
-        "03_project_plan.md"
+        "01_travel_policy_2026.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -436,9 +399,7 @@
         "09_customer_faq.md",
         "12_student_study.md",
         "04_project_review.md",
-        "07_security_policy.md",
-        "06_exam_notice.md",
-        "05_course_rag.md"
+        "07_security_policy.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 0.5,
@@ -460,10 +421,10 @@
         "06_exam_notice.md",
         "03_project_plan.md",
         "11_llm_policy.md",
-        "01_travel_policy_2026.md",
+        "05_course_rag.md",
+        "04_project_review.md",
         "02_travel_policy_2025.md",
-        "07_security_policy.md",
-        "05_course_rag.md"
+        "01_travel_policy_2026.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -484,13 +445,7 @@
       ],
       "returned_docs": [
         "11_llm_policy.md",
-        "09_customer_faq.md",
-        "08_budget.md",
-        "06_exam_notice.md",
-        "05_course_rag.md",
-        "07_security_policy.md",
-        "12_student_study.md",
-        "04_project_review.md"
+        "09_customer_faq.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,
@@ -509,10 +464,25 @@
       ],
       "returned_docs": [
         "12_student_study.md",
-        "06_exam_notice.md",
-        "03_project_plan.md",
-        "09_customer_faq.md",
-        "07_security_policy.md"
+        "06_exam_notice.md"
+      ],
+      "recall_at_5": true,
+      "reciprocal_rank": 1.0,
+      "keyword_hit": true,
+      "generated_by": "local_extractive"
+    },
+    {
+      "id": "q021",
+      "category": "technical",
+      "question": "与RAG有关的问题",
+      "expected_docs": [
+        "05_course_rag.md"
+      ],
+      "expected_keywords": [
+        "RAG"
+      ],
+      "returned_docs": [
+        "05_course_rag.md"
       ],
       "recall_at_5": true,
       "reciprocal_rank": 1.0,

@@ -16,6 +16,40 @@ def _snippet(text: str, max_length: int = 520) -> str:
     return compact[:max_length].rstrip() + "…"
 
 
+def _retrieval_results(
+    evidence: list[dict[str, Any]],
+    citations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": citation["id"],
+            "document_id": citation["document_id"],
+            "document_name": citation["document_name"],
+            "location": citation["location"],
+            "text": evidence[index]["text"],
+            "page_number": evidence[index].get("page_number"),
+            "slide_number": evidence[index].get("slide_number"),
+            "sheet_name": evidence[index].get("sheet_name"),
+            "score": evidence[index].get("score"),
+        }
+        for index, citation in enumerate(citations)
+    ]
+
+
+def _combined_answer(
+    retrieval_results: list[dict[str, Any]],
+    expanded_answer: str,
+) -> str:
+    retrieval_text = "\n\n".join(
+        f"[{item['id']}] {item['document_name']} · {item['location']}\n{item['text']}"
+        for item in retrieval_results
+    )
+    return (
+        f"【检索原文】\n{retrieval_text or '未检索到相关资料。'}"
+        f"\n\n【模型补充回答】\n{expanded_answer}"
+    )
+
+
 def _extractive_answer(evidence: list[dict[str, Any]]) -> str:
     if not evidence:
         return "当前知识库中没有找到足够依据回答这个问题。"
@@ -47,7 +81,7 @@ def prepare_answer_context(
             "document_id": item["document_id"],
             "document_name": item["document_name"],
             "location": item["location"],
-            "text": _snippet(item["text"], max_length=900),
+            "text": item["text"],
             "page_number": item.get("page_number"),
             "slide_number": item.get("slide_number"),
             "sheet_name": item.get("sheet_name"),
@@ -58,6 +92,7 @@ def prepare_answer_context(
     return {
         "evidence": evidence,
         "citations": citations,
+        "retrieval_results": _retrieval_results(evidence, citations),
         "warning": embedding.warning,
     }
 
@@ -101,11 +136,15 @@ def answer_question(
     )
     evidence = context["evidence"]
     citations = context["citations"]
+    retrieval_results = context["retrieval_results"]
     embedding_warning = context["warning"]
 
     if not evidence:
+        expanded_answer = "当前知识库中没有找到足够依据回答这个问题。"
         return {
-            "answer": "当前知识库中没有找到足够依据回答这个问题。",
+            "answer": _combined_answer([], expanded_answer),
+            "expanded_answer": expanded_answer,
+            "retrieval_results": [],
             "mode": "strict",
             "generated_by": "none",
             "model": None,
@@ -114,8 +153,11 @@ def answer_question(
         }
 
     if not llm_configured(settings):
+        expanded_answer = _extractive_answer(evidence)
         return {
-            "answer": _extractive_answer(evidence),
+            "answer": _combined_answer(retrieval_results, expanded_answer),
+            "expanded_answer": expanded_answer,
+            "retrieval_results": retrieval_results,
             "mode": "strict",
             "generated_by": "local_extractive",
             "model": None,
@@ -131,7 +173,9 @@ def answer_question(
             evidence,
         )
         return {
-            "answer": result.answer,
+            "answer": _combined_answer(retrieval_results, result.answer),
+            "expanded_answer": result.answer,
+            "retrieval_results": retrieval_results,
             "mode": "strict",
             "generated_by": "llm",
             "model": result.model,
@@ -139,8 +183,11 @@ def answer_question(
             "warning": embedding_warning,
         }
     except LlmUnavailable as exc:
+        expanded_answer = _extractive_answer(evidence)
         return {
-            "answer": _extractive_answer(evidence),
+            "answer": _combined_answer(retrieval_results, expanded_answer),
+            "expanded_answer": expanded_answer,
+            "retrieval_results": retrieval_results,
             "mode": "strict",
             "generated_by": "local_extractive_fallback",
             "model": None,

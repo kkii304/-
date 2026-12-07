@@ -10,16 +10,90 @@ from .embeddings import LOCAL_SOURCE, cosine_similarity, local_embedding
 from .text import tokenize
 
 
+GENERIC_QUERY_TOKENS = {
+    "与",
+    "和",
+    "及",
+    "或",
+    "的",
+    "了",
+    "吗",
+    "呢",
+    "是",
+    "有",
+    "关于",
+    "有关",
+    "问题",
+    "请问",
+    "请",
+    "一下",
+    "告诉",
+    "帮我",
+    "什么",
+    "如何",
+    "怎么",
+    "哪些",
+    "是否",
+    "可以",
+    "介绍",
+    "说明",
+    "总结",
+    "整理",
+    "相关",
+    "内容",
+    "里面",
+    "知识库",
+    "资料",
+    "文档",
+    "回答",
+    "需要",
+    "想要",
+    "知道",
+    "查找",
+    "搜索",
+    "多少",
+    "哪些",
+    "about",
+    "related",
+    "question",
+    "please",
+    "what",
+    "how",
+    "which",
+    "tell",
+    "me",
+    "the",
+    "and",
+    "or",
+}
+
+
+def significant_query_tokens(question: str) -> list[str]:
+    tokens = list(dict.fromkeys(tokenize(question)))
+    significant = [
+        token
+        for token in tokens
+        if token.lower() not in GENERIC_QUERY_TOKENS
+    ]
+    return significant or tokens
+
+
+def _term_weight(token: str) -> float:
+    return 3.0 if any(character.isascii() for character in token) else 1.0
+
+
 def bm25_search(
     chunks: list[dict[str, Any]],
     question: str,
     top_k: int = 8,
+    *,
+    query_tokens: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     if not chunks:
         return []
 
-    query_tokens = tokenize(question)
-    query_counts = Counter(query_tokens)
+    resolved_query_tokens = query_tokens or tokenize(question)
+    query_counts = Counter(resolved_query_tokens)
     if not query_counts:
         return []
 
@@ -51,11 +125,29 @@ def bm25_search(
                 continue
             idf = math.log(1 + (total_docs - doc_freq[token] + 0.5) / (doc_freq[token] + 0.5))
             denominator = frequency + k1 * (1 - b + b * len(tokens) / max(average_length, 1))
-            score += idf * (frequency * (k1 + 1) / denominator) * (1 + math.log(query_frequency))
+            score += (
+                idf
+                * (frequency * (k1 + 1) / denominator)
+                * (1 + math.log(query_frequency))
+                * _term_weight(token)
+            )
 
         compact_text = re.sub(r"\s+", "", chunk["text"])
         if len(compact_question) >= 2 and compact_question in compact_text:
             score += 3.0
+        document_name = str(chunk.get("document_name") or "")
+        for token in resolved_query_tokens:
+            if any(character.isascii() for character in token):
+                if re.search(
+                    rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])",
+                    compact_text.lower(),
+                ):
+                    score += 14.0
+                if re.search(
+                    rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])",
+                    document_name.lower(),
+                ):
+                    score += 9.0
 
         if score > 0:
             result = dict(chunk)
@@ -74,8 +166,15 @@ def hybrid_search(
     query_source: str = LOCAL_SOURCE,
     top_k: int = 8,
 ) -> list[dict[str, Any]]:
-    lexical = bm25_search(chunks, question, top_k=max(top_k * 4, 30))
+    query_tokens = significant_query_tokens(question)
+    lexical = bm25_search(
+        chunks,
+        question,
+        top_k=max(top_k * 4, 30),
+        query_tokens=query_tokens,
+    )
     lexical_rank = {item["id"]: rank for rank, item in enumerate(lexical, start=1)}
+    lexical_scores = {item["id"]: float(item.get("score", 0.0)) for item in lexical}
 
     if query_embedding is None:
         query_embedding = local_embedding(question)
@@ -109,22 +208,57 @@ def hybrid_search(
         merged[item["id"]] = dict(item)
     for score, item in vector_scored:
         merged.setdefault(item["id"], dict(item))
-    compact_question = re.sub(r"\s+", "", question)
+    vector_scores = {item["id"]: score for score, item in vector_scored}
+    max_lexical = max(lexical_scores.values(), default=0.0)
+    max_vector = max(vector_scores.values(), default=0.0)
+    total_query_weight = sum(_term_weight(token) for token in query_tokens) or 1.0
     reranked = []
     for item in merged.values():
-        rank_score = 0.0
-        if item["id"] in lexical_rank:
-            rank_score += 1.0 / (60 + lexical_rank[item["id"]])
-        if item["id"] in vector_rank:
-            rank_score += 0.85 / (60 + vector_rank[item["id"]])
-        if len(compact_question) >= 2 and compact_question in re.sub(
-            r"\s+", "", item.get("text", "")
-        ):
-            rank_score += 0.04
-        item["score"] = round(rank_score, 8)
+        try:
+            tokens = json.loads(item.get("search_tokens") or "[]")
+        except json.JSONDecodeError:
+            tokens = []
+        token_set = set(tokens)
+        text = re.sub(r"\s+", "", str(item.get("text") or ""))
+        document_name = str(item.get("document_name") or "").lower()
+        matched_weight = 0.0
+        title_weight = 0.0
+        for token in query_tokens:
+            weight = _term_weight(token)
+            if token in token_set or token.lower() in text.lower():
+                matched_weight += weight
+            if token.lower() in document_name:
+                title_weight += weight
+        coverage = matched_weight / total_query_weight
+        title_coverage = title_weight / total_query_weight
+        lexical_normalized = (
+            lexical_scores.get(item["id"], 0.0) / max_lexical if max_lexical else 0.0
+        )
+        vector_normalized = (
+            max(0.0, vector_scores.get(item["id"], 0.0)) / max_vector
+            if max_vector
+            else 0.0
+        )
+        score = (
+            lexical_normalized * 0.62
+            + coverage * 0.24
+            + title_coverage * 0.18
+            + vector_normalized * 0.16
+        )
+        if coverage == 0 and query_tokens:
+            score -= 0.12
+        item["score"] = round(max(score, 0.0), 8)
         item["lexical_rank"] = lexical_rank.get(item["id"])
         item["vector_rank"] = vector_rank.get(item["id"])
+        item["term_coverage"] = round(coverage, 4)
         reranked.append(item)
     reranked.sort(key=lambda item: item["score"], reverse=True)
+    max_coverage = max((item.get("term_coverage", 0.0) for item in reranked), default=0.0)
+    if max_coverage > 0:
+        reranked = [
+            item
+            for item in reranked
+            if item.get("term_coverage", 0.0) > 0 or item.get("lexical_rank")
+        ]
     return reranked[:top_k]
 

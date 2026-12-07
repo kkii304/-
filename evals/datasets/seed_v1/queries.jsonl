@@ -18,4 +18,5 @@
 {"id":"q018","category":"meeting","question":"谁负责检索评测？","expected_docs":["10_meeting_minutes.md"],"expected_keywords":["周宁"]}
 {"id":"q019","category":"policy","question":"严格模式和扩展模式有什么区别？","expected_docs":["11_llm_policy.md","05_course_rag.md"],"expected_keywords":["资料依据","模型补充"]}
 {"id":"q020","category":"study","question":"考试前三天应该做什么？","expected_docs":["12_student_study.md"],"expected_keywords":["停止学习新章节"]}
+{"id":"q021","category":"technical","question":"与RAG有关的问题","expected_docs":["05_course_rag.md"],"expected_keywords":["RAG"]}
 

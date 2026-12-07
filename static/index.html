@@ -122,6 +122,7 @@
       <nav id="kb-list" class="kb-list" aria-label="知识库列表"></nav>
       <div class="sidebar-spacer"></div>
       <div id="llm-status" class="llm-status"></div>
+      <button id="model-settings-button" class="sidebar-settings-button" type="button">模型与检索配置</button>
       <div class="user-card">
         <span id="user-avatar" class="avatar">U</span>
         <div>
@@ -176,8 +177,7 @@
         </div>
 
         <div class="workspace-tabs" role="tablist">
-          <button class="workspace-tab is-active" type="button" data-view="documents" role="tab" aria-selected="true">资料</button>
-          <button class="workspace-tab" type="button" data-view="ask" role="tab" aria-selected="false">问答</button>
+          <button class="workspace-tab is-active" type="button" data-view="knowledge" role="tab" aria-selected="true">知识库</button>
           <button class="workspace-tab" type="button" data-view="collab" role="tab" aria-selected="false">协作</button>
         </div>
 
@@ -215,7 +215,11 @@
           <div id="document-list" class="document-list"></div>
         </div>
 
-        <div id="ask-view" class="panel-view" hidden>
+        <div id="ask-view" class="panel-view knowledge-qa">
+          <div class="section-heading qa-heading">
+            <h2>直接问答</h2>
+            <span>先在下方检索原文，再基于同一知识库生成上下文回答</span>
+          </div>
           <div class="ask-layout">
             <section class="chat-card">
               <div id="chat-messages" class="chat-messages">
@@ -240,8 +244,8 @@
 
             <aside class="context-card">
               <p class="eyebrow">ANSWER SETTINGS</p>
-              <h3>严格知识库模式</h3>
-              <p>回答只依据检索到的资料。没有证据时会明确提示，不使用模型常识冒充事实。</p>
+              <h3>原文 + 模型回答</h3>
+              <p>系统先原样展示检索到的资料片段，再让大模型基于这些片段补充完整回答。</p>
               <div class="context-item"><span>检索范围</span><strong id="context-kb-name">当前知识库</strong></div>
               <div class="context-item"><span>检索方式</span><strong>关键词 + 向量</strong></div>
               <div class="context-item"><span>证据片段</span><strong>最多 8 条</strong></div>
@@ -265,7 +269,7 @@
               <p>多人实时编辑，内容自动保存。</p>
               <div id="collab-page-list" class="collab-page-list"></div>
             </aside>
-            <section class="collab-editor-card">
+            <section id="collab-editor-card" class="collab-editor-card">
               <header class="collab-editor-head">
                 <div>
                   <span class="eyebrow">LIVE KNOWLEDGE CARD</span>
@@ -286,6 +290,7 @@
               <div class="collab-side-tabs" role="tablist" aria-label="知识卡协作工具">
                 <button class="is-active" type="button" data-collab-panel="comments" role="tab">评论</button>
                 <button type="button" data-collab-panel="versions" role="tab">版本</button>
+                <button type="button" data-collab-panel="knowledge" role="tab">知识资料</button>
               </div>
               <div id="collab-comments-panel" class="collab-side-panel">
                 <form id="collab-comment-form" class="collab-comment-form">
@@ -301,6 +306,14 @@
                 <p class="collab-side-hint">命名版本用于保留重要节点，恢复时会生成新的同步记录。</p>
                 <div id="collab-version-list" class="collab-version-list">
                   <div class="list-empty"><strong>还没有命名版本</strong>完成重要编辑后保存一个版本。</div>
+                </div>
+              </div>
+              <div id="collab-knowledge-panel" class="collab-side-panel" hidden>
+                <p class="collab-side-hint">从下面拖动当前知识库的主题知识卡或资料到编辑器，也可以点击“带入”。所有协作者都能查看共享的资料快照。</p>
+                <div id="collab-knowledge-sources" class="collab-source-list"></div>
+                <div class="collab-source-heading">已共享资料</div>
+                <div id="collab-knowledge-list" class="collab-version-list">
+                  <div class="list-empty"><strong>还没有带入资料</strong>拖动资料或主题卡到编辑器。</div>
                 </div>
               </div>
             </aside>
@@ -338,6 +351,29 @@
         <a id="open-source-link" class="button button-secondary" href="#" target="_blank" rel="noopener">打开原文件</a>
         <a id="download-source-link" class="button button-secondary" href="#">下载原文件</a>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="topic-dialog" class="modal topic-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="topic-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">TOPIC KNOWLEDGE CARD</p>
+      <h2 id="topic-dialog-title">主题知识卡</h2>
+      <p id="topic-dialog-summary" class="topic-dialog-summary"></p>
+      <div id="topic-dialog-tags" class="doc-tags"></div>
+      <div id="topic-dialog-conflicts"></div>
+      <h3>主题资料</h3>
+      <div id="topic-dialog-documents" class="topic-document-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="collab-knowledge-dialog" class="modal topic-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="collab-knowledge-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">SHARED KNOWLEDGE SNAPSHOT</p>
+      <h2 id="collab-knowledge-title">协作资料</h2>
+      <p id="collab-knowledge-meta"></p>
+      <pre id="collab-knowledge-content" class="shared-knowledge-content"></pre>
     </div>
   </dialog>
 
@@ -468,6 +504,52 @@
         <div id="admin-audit" class="audit-list"></div>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="model-settings-dialog" class="modal model-settings-modal">
+    <form id="model-settings-form" class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="model-settings-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">MODEL CONFIGURATION</p>
+      <h2>配置大模型与检索</h2>
+      <p>配置会保存在当前工作区，API Key 加密存储。个人工作区也可以配置。</p>
+      <label>服务商预设
+        <select id="model-provider">
+          <option value="custom">自定义 OpenAI-compatible</option>
+          <option value="openai">OpenAI</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="qwen">通义千问兼容模式</option>
+          <option value="moonshot">Moonshot</option>
+          <option value="siliconflow">硅基流动</option>
+        </select>
+      </label>
+      <div class="model-settings-grid">
+        <label>回答模型 Base URL
+          <input id="model-settings-llm-url" placeholder="https://api.example.com/v1">
+        </label>
+        <label>回答模型名称
+          <input id="model-settings-llm-name" placeholder="model-name">
+        </label>
+        <label class="span-2">回答模型 API Key
+          <input id="model-settings-llm-key" type="password" placeholder="留空表示保留已有密钥">
+        </label>
+        <label class="inline-check span-2"><input id="model-settings-clear-llm" type="checkbox"> 清除已有回答模型密钥</label>
+        <label>Embedding Base URL（可选）
+          <input id="model-settings-embedding-url" placeholder="https://api.example.com/v1">
+        </label>
+        <label>Embedding 模型（可选）
+          <input id="model-settings-embedding-name" placeholder="embedding-model">
+        </label>
+        <label class="span-2">Embedding API Key（可选）
+          <input id="model-settings-embedding-key" type="password" placeholder="留空表示保留已有密钥">
+        </label>
+        <label class="inline-check span-2"><input id="model-settings-clear-embedding" type="checkbox"> 清除已有 Embedding 密钥</label>
+      </div>
+      <p id="model-settings-error" class="form-error" role="alert" hidden></p>
+      <div class="model-settings-actions">
+        <button id="test-model-settings" class="button button-secondary" type="button">测试连接</button>
+        <button class="button button-primary" type="submit">保存模型配置</button>
+      </div>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

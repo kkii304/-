@@ -275,6 +275,22 @@ CREATE TABLE IF NOT EXISTS collab_versions (
 CREATE INDEX IF NOT EXISTS idx_collab_versions_page
     ON collab_versions(page_id, created_at);
 
+CREATE TABLE IF NOT EXISTS collab_knowledge_items (
+    id TEXT PRIMARY KEY,
+    page_id TEXT NOT NULL REFERENCES collab_pages(id) ON DELETE CASCADE,
+    source_kb_id TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK(source_type IN ('document', 'topic')),
+    source_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(page_id, source_type, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_collab_knowledge_page
+    ON collab_knowledge_items(page_id, created_at);
+
 CREATE TABLE IF NOT EXISTS workspace_model_configs (
     workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
     llm_base_url TEXT NOT NULL DEFAULT '',
@@ -1365,10 +1381,114 @@ class Database:
                 "(SELECT COUNT(*) FROM topic_documents td "
                 " JOIN documents d ON d.id = td.document_id "
                 " WHERE td.topic_id = t.id AND d.is_current = 1) AS document_count "
-                "FROM topics t WHERE t.kb_id = ? ORDER BY t.updated_at DESC",
+                "FROM topics t WHERE t.kb_id = ? AND EXISTS ("
+                "  SELECT 1 FROM topic_documents td "
+                "  JOIN documents d ON d.id = td.document_id "
+                "  WHERE td.topic_id = t.id AND d.is_current = 1"
+                ") ORDER BY t.updated_at DESC",
                 (kb_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def get_topic_with_documents(
+        self,
+        kb_id: str,
+        topic_id: str,
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            topic = conn.execute(
+                "SELECT * FROM topics WHERE id = ? AND kb_id = ?",
+                (topic_id, kb_id),
+            ).fetchone()
+            if not topic:
+                return None
+            documents = conn.execute(
+                "SELECT d.id, d.name, d.ext, d.summary, d.category, d.tags_json, "
+                "d.size_bytes, d.created_at "
+                "FROM topic_documents td "
+                "JOIN documents d ON d.id = td.document_id "
+                "WHERE td.topic_id = ? AND d.is_current = 1 "
+                "ORDER BY d.created_at",
+                (topic_id,),
+            ).fetchall()
+        result = dict(topic)
+        result["documents"] = []
+        for row in documents:
+            document = dict(row)
+            try:
+                document["tags"] = json.loads(document.pop("tags_json") or "[]")
+            except json.JSONDecodeError:
+                document["tags"] = []
+            result["documents"].append(document)
+        return result
+
+    def delete_topic(self, kb_id: str, topic_id: str) -> bool:
+        with self.connect() as conn:
+            topic = conn.execute(
+                "SELECT id FROM topics WHERE id = ? AND kb_id = ?",
+                (topic_id, kb_id),
+            ).fetchone()
+            if not topic:
+                return False
+            conn.execute(
+                "UPDATE documents SET topic_id = NULL "
+                "WHERE topic_id = ? AND kb_id = ?",
+                (topic_id, kb_id),
+            )
+            conn.execute("DELETE FROM topics WHERE id = ?", (topic_id,))
+            conn.commit()
+            return True
+
+    def refresh_topic_after_document_delete(
+        self,
+        kb_id: str,
+        topic_id: str | None,
+    ) -> None:
+        if not topic_id:
+            return
+        from .classification import detect_topic_conflicts
+
+        with self.connect() as conn:
+            topic = conn.execute(
+                "SELECT id FROM topics WHERE id = ? AND kb_id = ?",
+                (topic_id, kb_id),
+            ).fetchone()
+            if not topic:
+                return
+            rows = conn.execute(
+                "SELECT d.id, d.name, d.summary, "
+                "GROUP_CONCAT(c.text, '\n') AS text "
+                "FROM topic_documents td "
+                "JOIN documents d ON d.id = td.document_id "
+                "LEFT JOIN chunks c ON c.document_id = d.id "
+                "WHERE td.topic_id = ? AND d.is_current = 1 "
+                "GROUP BY d.id, d.name, d.summary "
+                "ORDER BY d.created_at",
+                (topic_id,),
+            ).fetchall()
+            if not rows:
+                conn.execute("DELETE FROM topics WHERE id = ?", (topic_id,))
+                conn.commit()
+                return
+            summaries = []
+            for row in rows:
+                summary = (row["summary"] or "").strip()
+                if summary and summary not in summaries:
+                    summaries.append(summary)
+            conflicts = detect_topic_conflicts(
+                [{"name": row["name"], "text": row["text"] or ""} for row in rows]
+            )
+            conn.execute(
+                "UPDATE topics SET summary = ?, conflicts_json = ?, updated_at = ? "
+                "WHERE id = ?",
+                (
+                    "；".join(summaries)[:900],
+                    json.dumps(conflicts, ensure_ascii=False),
+                    now_iso(),
+                    topic_id,
+                ),
+            )
+            conn.commit()
 
     def create_conversation(self, *, kb_id: str, user_id: str, title: str) -> dict[str, Any]:
         conversation_id = new_id()
@@ -1658,6 +1778,76 @@ class Database:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def add_collab_knowledge_item(
+        self,
+        *,
+        page_id: str,
+        source_kb_id: str,
+        source_type: str,
+        source_id: str,
+        title: str,
+        content: str,
+        metadata: dict[str, Any],
+        user_id: str,
+    ) -> dict[str, Any]:
+        item_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO collab_knowledge_items("
+                "id, page_id, source_kb_id, source_type, source_id, title, "
+                "content, metadata_json, created_by, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(page_id, source_type, source_id) DO UPDATE SET "
+                "title = excluded.title, content = excluded.content, "
+                "metadata_json = excluded.metadata_json, created_at = excluded.created_at",
+                (
+                    item_id,
+                    page_id,
+                    source_kb_id,
+                    source_type,
+                    source_id,
+                    title,
+                    content,
+                    json.dumps(metadata, ensure_ascii=False),
+                    user_id,
+                    timestamp,
+                ),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM collab_knowledge_items "
+                "WHERE page_id = ? AND source_type = ? AND source_id = ?",
+                (page_id, source_type, source_id),
+            ).fetchone()
+        return dict(row) if row else {}
+
+    def list_collab_knowledge_items(self, page_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collab_knowledge_items "
+                "WHERE page_id = ? ORDER BY created_at, id",
+                (page_id,),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["metadata"] = json.loads(item.pop("metadata_json", "{}"))
+            except json.JSONDecodeError:
+                item["metadata"] = {}
+            items.append(item)
+        return items
+
+    def delete_collab_knowledge_item(self, page_id: str, item_id: str) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM collab_knowledge_items WHERE id = ? AND page_id = ?",
+                (item_id, page_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     def get_workspace_model_config(self, workspace_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
@@ -1867,6 +2057,14 @@ class Database:
                 "JOIN documents d ON d.id = c.document_id "
                 "WHERE c.kb_id = ? AND d.status = 'ready' AND d.is_current = 1",
                 (kb_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_chunks_for_document(self, document_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM chunks WHERE document_id = ? ORDER BY chunk_index",
+                (document_id,),
             ).fetchall()
         return [dict(row) for row in rows]
 

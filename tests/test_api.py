@@ -195,9 +195,61 @@ def test_text_upload_retrieval_and_citation(
     result = answer.json()
     assert result["generated_by"] == "local_extractive"
     assert "2027 年 3 月 15 日" in result["answer"]
+    assert "【检索原文】" in result["answer"]
+    assert "【模型补充回答】" in result["answer"]
+    assert "2027 年 3 月 15 日" in result["retrieval_results"][0]["text"]
     assert result["citations"]
     assert result["citations"][0]["document_name"] == "项目说明.txt"
     assert result["citations"][0]["location"] == "全文"
+
+
+def test_topic_card_is_removed_and_can_be_deleted_manually(
+    registered_client: TestClient,
+    default_kb: dict,
+):
+    upload = registered_client.post(
+        f"/api/knowledge-bases/{default_kb['id']}/documents",
+        files={"file": ("旧知识卡.txt", b"topic lifecycle", "text/plain")},
+    )
+    document = wait_document(
+        registered_client,
+        default_kb["id"],
+        upload.json()["id"],
+    )
+    topics = registered_client.get(
+        f"/api/knowledge-bases/{default_kb['id']}/topics"
+    ).json()["items"]
+    assert topics
+    topic_id = topics[0]["id"]
+    detail = registered_client.get(
+        f"/api/knowledge-bases/{default_kb['id']}/topics/{topic_id}"
+    )
+    assert detail.status_code == 200
+    assert detail.json()["documents"][0]["id"] == document["id"]
+
+    deleted = registered_client.delete(
+        f"/api/knowledge-bases/{default_kb['id']}/documents/{document['id']}"
+    )
+    assert deleted.status_code == 200
+    assert registered_client.get(
+        f"/api/knowledge-bases/{default_kb['id']}/topics"
+    ).json()["items"] == []
+
+    second = registered_client.post(
+        f"/api/knowledge-bases/{default_kb['id']}/documents",
+        files={"file": ("主题删除.txt", b"delete card only", "text/plain")},
+    )
+    wait_document(registered_client, default_kb["id"], second.json()["id"])
+    second_topic = registered_client.get(
+        f"/api/knowledge-bases/{default_kb['id']}/topics"
+    ).json()["items"][0]
+    removed = registered_client.delete(
+        f"/api/knowledge-bases/{default_kb['id']}/topics/{second_topic['id']}"
+    )
+    assert removed.status_code == 200
+    assert registered_client.get(
+        f"/api/knowledge-bases/{default_kb['id']}/topics"
+    ).json()["items"] == []
 
 
 def test_persistent_conversation_and_streaming_answer(
@@ -233,6 +285,7 @@ def test_persistent_conversation_and_streaming_answer(
     assert "event: delta" in body
     assert "event: completed" in body
     assert "2027 年 5 月 20 日" in body
+    assert "retrieval_results" in body
 
     stored = registered_client.get(f"/api/conversations/{conversation_id}")
     assert stored.status_code == 200
@@ -349,6 +402,40 @@ def test_collab_page_token_for_editor_and_viewer(
         )
         assert viewer_version.status_code == 403
 
+        upload = owner.post(
+            f"/api/knowledge-bases/{workspace['default_kb_id']}/documents",
+            files={
+                "file": (
+                    "共享资料.txt",
+                    "RAG 共享知识卡要求协作者看到完整资料。".encode(),
+                    "text/plain",
+                )
+            },
+        )
+        document = wait_document(
+            owner,
+            workspace["default_kb_id"],
+            upload.json()["id"],
+        )
+        attached = owner.post(
+            f"/api/collab-pages/{page.json()['id']}/knowledge",
+            json={
+                "source_kb_id": workspace["default_kb_id"],
+                "source_type": "document",
+                "source_id": document["id"],
+            },
+        )
+        assert attached.status_code == 201
+        shared = member.get(
+            f"/api/collab-pages/{page.json()['id']}/knowledge"
+        )
+        assert shared.status_code == 200
+        assert "完整资料" in shared.json()["items"][0]["content"]
+        viewer_delete = member.delete(
+            f"/api/collab-pages/{page.json()['id']}/knowledge/{attached.json()['id']}"
+        )
+        assert viewer_delete.status_code == 403
+
 
 def test_workspace_model_config_is_encrypted_and_effective(settings):
     app = create_app(settings)
@@ -382,6 +469,38 @@ def test_workspace_model_config_is_encrypted_and_effective(settings):
         effective = effective_settings(app.state.db, settings, workspace["id"])
         assert effective.llm_api_key == "super-secret-key"
         assert effective.embedding_model == "test-embedding"
+
+
+def test_personal_workspace_can_configure_models(settings):
+    app = create_app(settings)
+    with ApiClient(app) as client:
+        client.post(
+            "/api/auth/register",
+            json={"email": "personal-model@example.com", "password": "password123"},
+        )
+        workspace = client.get("/api/workspaces").json()["items"][0]
+        saved = client.put(
+            f"/api/workspaces/{workspace['id']}/admin/models",
+            json={
+                "llm_base_url": "https://api.example.com/v1",
+                "llm_model": "personal-model",
+                "llm_api_key": "personal-secret",
+                "embedding_base_url": "",
+                "embedding_model": "",
+                "embedding_api_key": None,
+            },
+        )
+        assert saved.status_code == 200
+        config = client.get(
+            f"/api/workspaces/{workspace['id']}/admin/models"
+        )
+        assert config.status_code == 200
+        assert config.json()["llm_configured"] is True
+        assert config.json()["llm_model"] == "personal-model"
+        test_without_reachable_model = client.post(
+            f"/api/workspaces/{workspace['id']}/admin/models/test"
+        )
+        assert test_without_reachable_model.status_code in {502, 504}
 
 
 def test_workspace_question_and_storage_quotas(settings):

@@ -40,7 +40,7 @@ from .db import AccountDeletionBlocked, Database, new_id
 from .embeddings import embedding_configured
 from .file_types import ALL_UPLOAD_LIMITS, ARCHIVE_LIMITS
 from .ingestion import prepare_queued_document
-from .llm import LlmUnavailable, llm_configured, stream_with_llm
+from .llm import LlmUnavailable, generate_with_llm, llm_configured, stream_with_llm
 from .mailer import send_email, smtp_configured
 from .ocr import ocr_available
 from .model_config import effective_settings, encrypt_secret
@@ -167,6 +167,12 @@ class CollabCommentResolve(BaseModel):
 class CollabVersionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     content: str = Field(default="", max_length=2_000_000)
+
+
+class CollabKnowledgeAttach(BaseModel):
+    source_kb_id: str
+    source_type: str = Field(pattern="^(document|topic)$")
+    source_id: str
 
 
 class ModelConfigUpdate(BaseModel):
@@ -350,7 +356,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title=active_settings.app_name,
-        version="0.6.0",
+        version="0.7.0",
         description="单人可运行的私有 RAG 知识库 MVP",
         docs_url="/api/docs" if active_settings.app_env != "production" else None,
         redoc_url=None,
@@ -461,7 +467,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload = {
             "status": "ok" if database_ready and worker_ready else "degraded",
             "app": active_settings.app_name,
-            "version": "0.6.0",
+            "version": "0.7.0",
             "checks": {
                 "database": "ok" if database_ready else "failed",
                 "worker": "ok" if worker_ready else "failed",
@@ -823,6 +829,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=403, detail="只有所有者或管理员可以管理成员")
         return membership
 
+    def require_workspace_model_access(
+        workspace_id: str,
+        user: CurrentUser,
+    ) -> dict[str, Any]:
+        membership = database.get_workspace_membership(workspace_id, user["id"])
+        if not membership:
+            raise HTTPException(status_code=404, detail="工作区不存在")
+        if membership["role"] not in {"owner", "admin"}:
+            raise HTTPException(status_code=403, detail="只有所有者或管理员可以配置模型")
+        return membership
+
     @app.get("/api/workspaces/{workspace_id}/members")
     def list_workspace_members(workspace_id: str, user: CurrentUser):
         membership = database.get_workspace_membership(workspace_id, user["id"])
@@ -1015,7 +1032,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/workspaces/{workspace_id}/admin/models")
     def workspace_admin_models(workspace_id: str, user: CurrentUser):
-        require_workspace_manager(workspace_id, user)
+        require_workspace_model_access(workspace_id, user)
         config = database.get_workspace_model_config(workspace_id) or {}
         return {
             "llm_configured": bool(
@@ -1091,7 +1108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload: ModelConfigUpdate,
         user: CurrentUser,
     ):
-        require_workspace_manager(workspace_id, user)
+        require_workspace_model_access(workspace_id, user)
         current = database.get_workspace_model_config(workspace_id) or {}
         if payload.clear_llm_api_key:
             llm_key = ""
@@ -1122,6 +1139,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             resource_id=workspace_id,
         )
         return {"ok": True}
+
+    @app.post("/api/workspaces/{workspace_id}/admin/models/test")
+    def test_workspace_models(workspace_id: str, user: CurrentUser):
+        require_workspace_model_access(workspace_id, user)
+        model_settings = effective_settings(
+            database,
+            active_settings,
+            workspace_id,
+        )
+        if not llm_configured(model_settings):
+            raise HTTPException(status_code=400, detail="请先配置并保存回答模型")
+        try:
+            result = generate_with_llm(
+                settings=model_settings,
+                question="这是连接测试，请只回复“连接成功”。",
+                evidence=[
+                    {
+                        "document_name": "连接测试",
+                        "location": "系统",
+                        "text": "这是知汇知识库的模型连接测试。",
+                    }
+                ],
+            )
+        except LlmUnavailable as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "model": result.model,
+            "sample": result.answer[:200],
+        }
 
     @app.get("/api/knowledge-bases")
     def list_knowledge_bases(user: CurrentUser):
@@ -1167,6 +1214,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except json.JSONDecodeError:
                 topic["conflicts"] = []
         return {"items": topics}
+
+    @app.get("/api/knowledge-bases/{kb_id}/topics/{topic_id}")
+    def get_topic(kb_id: str, topic_id: str, user: CurrentUser):
+        require_kb(kb_id, user["id"])
+        topic = database.get_topic_with_documents(kb_id, topic_id)
+        if not topic:
+            raise HTTPException(status_code=404, detail="主题知识卡不存在")
+        try:
+            topic["tags"] = json.loads(topic.pop("tags_json", "[]"))
+        except json.JSONDecodeError:
+            topic["tags"] = []
+        try:
+            topic["conflicts"] = json.loads(topic.pop("conflicts_json", "[]"))
+        except json.JSONDecodeError:
+            topic["conflicts"] = []
+        return topic
+
+    @app.delete("/api/knowledge-bases/{kb_id}/topics/{topic_id}")
+    def delete_topic(kb_id: str, topic_id: str, user: CurrentUser):
+        kb = require_kb(kb_id, user["id"])
+        require_edit(kb)
+        if not database.delete_topic(kb_id, topic_id):
+            raise HTTPException(status_code=404, detail="主题知识卡不存在")
+        database.add_audit_event(
+            user_id=user["id"],
+            action="topic.delete",
+            resource_type="knowledge_base",
+            resource_id=kb_id,
+            metadata={"topic_id": topic_id},
+        )
+        return {"ok": True}
 
     @app.get("/api/documents/{document_id}/content")
     def get_document_content(document_id: str, user: CurrentUser, download: bool = False):
@@ -1380,8 +1458,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         document = database.get_document(document_id, kb_id)
         if not document:
             raise HTTPException(status_code=404, detail="文件不存在")
+        topic_id = document.get("topic_id")
         database.delete_document(document_id)
         database.restore_latest_document_version(kb_id, document["logical_key"])
+        database.refresh_topic_after_document_delete(kb_id, topic_id)
         try:
             get_storage(active_settings).delete(document["storage_path"])
         except Exception:
@@ -1685,6 +1765,104 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_kb(page["kb_id"], user["id"])
         return version
 
+    @app.get("/api/collab-pages/{page_id}/knowledge")
+    def list_collab_knowledge(page_id: str, user: CurrentUser):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        require_kb(page["kb_id"], user["id"])
+        return {"items": database.list_collab_knowledge_items(page_id)}
+
+    @app.post("/api/collab-pages/{page_id}/knowledge", status_code=201)
+    def attach_collab_knowledge(
+        page_id: str,
+        payload: CollabKnowledgeAttach,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        kb = require_kb(page["kb_id"], user["id"])
+        require_edit(kb)
+        source_kb = require_kb(payload.source_kb_id, user["id"])
+        metadata: dict[str, Any] = {}
+        if payload.source_type == "document":
+            document = database.get_document_by_id(payload.source_id)
+            if not document or document["kb_id"] != source_kb["id"]:
+                raise HTTPException(status_code=404, detail="来源资料不存在")
+            chunks = database.list_chunks_for_document(document["id"])
+            title = document["name"]
+            content = "\n\n".join(
+                f"【{chunk['location']}】\n{chunk['text']}" for chunk in chunks
+            ) or document.get("summary", "")
+            metadata = {
+                "document_id": document["id"],
+                "document_name": document["name"],
+                "source_kb_name": source_kb["name"],
+                "added_by_email": user["email"],
+            }
+        else:
+            topic = database.get_topic_with_documents(source_kb["id"], payload.source_id)
+            if not topic:
+                raise HTTPException(status_code=404, detail="来源主题知识卡不存在")
+            title = topic["title"]
+            sections = []
+            document_names = []
+            for document in topic["documents"]:
+                document_names.append(document["name"])
+                chunks = database.list_chunks_for_document(document["id"])
+                body = "\n".join(chunk["text"] for chunk in chunks)
+                sections.append(f"【{document['name']}】\n{body}")
+            content = "\n\n".join(sections) or topic.get("summary", "")
+            metadata = {
+                "topic_id": topic["id"],
+                "documents": document_names,
+                "source_kb_name": source_kb["name"],
+                "added_by_email": user["email"],
+            }
+        if len(content) > 2_000_000:
+            raise HTTPException(status_code=413, detail="带入内容过大，请选择更小的知识卡")
+        item = database.add_collab_knowledge_item(
+            page_id=page_id,
+            source_kb_id=source_kb["id"],
+            source_type=payload.source_type,
+            source_id=payload.source_id,
+            title=title,
+            content=content,
+            metadata=metadata,
+            user_id=user["id"],
+        )
+        database.add_audit_event(
+            user_id=user["id"],
+            action="collab.knowledge.attach",
+            resource_type="collab_page",
+            resource_id=page_id,
+            metadata={
+                "source_type": payload.source_type,
+                "source_id": payload.source_id,
+            },
+        )
+        try:
+            item["metadata"] = json.loads(item.pop("metadata_json", "{}"))
+        except json.JSONDecodeError:
+            item["metadata"] = {}
+        return item
+
+    @app.delete("/api/collab-pages/{page_id}/knowledge/{item_id}")
+    def delete_collab_knowledge(
+        page_id: str,
+        item_id: str,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        kb = require_kb(page["kb_id"], user["id"])
+        require_edit(kb)
+        if not database.delete_collab_knowledge_item(page_id, item_id):
+            raise HTTPException(status_code=404, detail="协作资料不存在")
+        return {"ok": True}
+
     @app.post("/api/conversations/{conversation_id}/messages/stream")
     async def stream_message(
         conversation_id: str,
@@ -1721,6 +1899,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def generate():
             evidence = context["evidence"]
             citations = context["citations"]
+            retrieval_results = context["retrieval_results"]
             warning = context["warning"]
             parts: list[str] = []
             generated_by = "none"
@@ -1732,6 +1911,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     {
                         "conversation_id": conversation_id,
                         "citation_count": len(citations),
+                        "retrieval_results": retrieval_results,
+                        "citations": citations,
                         "warning": warning,
                     },
                 )
@@ -1801,6 +1982,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     {
                         "message_id": assistant["id"],
                         "answer": final_answer,
+                        "expanded_answer": final_answer,
+                        "retrieval_results": retrieval_results,
                         "generated_by": generated_by,
                         "model": model_name,
                         "warning": warning,

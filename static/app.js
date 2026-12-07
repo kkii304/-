@@ -17,12 +17,28 @@ const state = {
   collabCanEdit: false,
   collabComments: [],
   collabVersions: [],
+  collabKnowledge: [],
+  collabKnowledgeTimer: null,
   collabSidePanel: "comments",
   config: null,
-  activeView: "documents",
+  activeView: "knowledge",
   asking: false,
   pendingJobs: [],
   refreshTimer: null,
+};
+
+const MODEL_PRESETS = {
+  openai: { url: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
+  deepseek: { url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  qwen: {
+    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
+  },
+  moonshot: { url: "https://api.moonshot.cn/v1", model: "moonshot-v1-8k" },
+  siliconflow: {
+    url: "https://api.siliconflow.cn/v1",
+    model: "Qwen/Qwen3-8B",
+  },
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -308,8 +324,12 @@ function disconnectCollab() {
   state.collabConnection?.destroy();
   state.collabConnection = null;
   state.collabPageId = null;
+  state.collabCanEdit = false;
+  window.clearInterval(state.collabKnowledgeTimer);
+  state.collabKnowledgeTimer = null;
   state.collabComments = [];
   state.collabVersions = [];
+  state.collabKnowledge = [];
   $("#collab-page-title").textContent = "选择或新建知识卡";
   $("#collab-status").textContent = "未连接";
   $("#collab-presence").textContent = "0 人在线";
@@ -318,6 +338,7 @@ function disconnectCollab() {
   $("#collab-editor").disabled = true;
   renderCollabComments();
   renderCollabVersions();
+  renderCollabKnowledge();
 }
 
 async function connectCollabPage(pageId) {
@@ -361,7 +382,16 @@ async function connectCollabPage(pageId) {
       },
     });
     state.collabConnection = connection;
-    await Promise.all([loadCollabComments(page.id), loadCollabVersions(page.id)]);
+    await Promise.all([
+      loadCollabComments(page.id),
+      loadCollabVersions(page.id),
+      loadCollabKnowledge(page.id),
+    ]);
+    window.clearInterval(state.collabKnowledgeTimer);
+    state.collabKnowledgeTimer = window.setInterval(
+      () => loadCollabKnowledge(page.id).catch(() => {}),
+      3000,
+    );
   } catch (error) {
     $("#collab-status").textContent = "连接失败";
     toast(error.message, true);
@@ -417,6 +447,7 @@ function switchCollabPanel(panel) {
   });
   $("#collab-comments-panel").hidden = panel !== "comments";
   $("#collab-versions-panel").hidden = panel !== "versions";
+  $("#collab-knowledge-panel").hidden = panel !== "knowledge";
 }
 
 async function loadCollabComments(pageId = state.collabPageId) {
@@ -587,6 +618,143 @@ async function restoreCollabVersion(versionId) {
   }
 }
 
+async function loadCollabKnowledge(pageId = state.collabPageId) {
+  if (!pageId) {
+    state.collabKnowledge = [];
+    renderCollabKnowledge();
+    return;
+  }
+  const data = await api(`/api/collab-pages/${pageId}/knowledge`);
+  if (state.collabPageId !== pageId) return;
+  state.collabKnowledge = data.items || [];
+  renderCollabKnowledge();
+}
+
+function renderCollabKnowledge() {
+  const list = $("#collab-knowledge-list");
+  if (!state.collabKnowledge.length) {
+    list.innerHTML =
+      '<div class="list-empty"><strong>还没有带入资料</strong>拖动资料或主题卡到编辑器。</div>';
+    return;
+  }
+  list.innerHTML = state.collabKnowledge
+    .map(
+      (item) => `
+        <article class="collab-version">
+          <strong>${escapeHtml(item.title)}</strong>
+          <small>${escapeHtml(
+            item.metadata?.source_kb_name || "知识库",
+          )} · ${item.source_type === "topic" ? "主题卡" : "资料"}</small>
+          <button type="button" data-open-collab-knowledge="${escapeHtml(
+            item.id,
+          )}">查看共享资料</button>
+          ${
+            state.collabCanEdit
+              ? `<button class="danger-link" type="button" data-remove-collab-knowledge="${escapeHtml(
+                  item.id,
+                )}">移除</button>`
+              : ""
+          }
+        </article>`,
+    )
+    .join("");
+}
+
+function renderCollabKnowledgeSources() {
+  const list = $("#collab-knowledge-sources");
+  const sources = [
+    ...state.topics.map((topic) => ({
+      type: "topic",
+      id: topic.id,
+      title: topic.title,
+      label: "主题知识卡",
+    })),
+    ...state.documents
+      .filter((document) => document.status === "ready")
+      .map((document) => ({
+        type: "document",
+        id: document.id,
+        title: document.name,
+        label: "资料",
+      })),
+  ];
+  list.innerHTML = sources.length
+    ? sources
+        .map(
+          (source) => `
+            <div class="collab-source-item" draggable="true"
+              data-source-type="${escapeHtml(source.type)}"
+              data-source-id="${escapeHtml(source.id)}"
+              data-source-title="${escapeHtml(source.title)}">
+              <div><strong>${escapeHtml(source.title)}</strong><small>${escapeHtml(
+                source.label,
+              )}</small></div>
+              <button type="button" data-attach-source="${escapeHtml(
+                source.type,
+              )}:${escapeHtml(source.id)}">带入</button>
+            </div>`,
+        )
+        .join("")
+    : '<div class="list-empty"><strong>当前知识库没有可带入资料</strong></div>';
+}
+
+function openCollabKnowledge(itemId) {
+  const item = state.collabKnowledge.find((entry) => entry.id === itemId);
+  if (!item) return;
+  $("#collab-knowledge-title").textContent = item.title;
+  $("#collab-knowledge-meta").textContent = `来源：${
+    item.metadata?.source_kb_name || "知识库"
+  } · 由 ${item.metadata?.added_by_email || "协作者"} 提供`;
+  $("#collab-knowledge-content").textContent = item.content;
+  $("#collab-knowledge-dialog").showModal();
+}
+
+async function removeCollabKnowledge(itemId) {
+  if (!state.collabPageId || !window.confirm("从协作页移除此资料快照吗？")) return;
+  try {
+    await api(`/api/collab-pages/${state.collabPageId}/knowledge/${itemId}`, {
+      method: "DELETE",
+    });
+    await loadCollabKnowledge();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function attachKnowledgeToCollab(source, append = true) {
+  if (!state.collabPageId || !state.collabConnection) {
+    toast("请先打开一张协作知识卡", true);
+    return;
+  }
+  if (!state.collabCanEdit) {
+    toast("当前知识卡为只读", true);
+    return;
+  }
+  try {
+    const item = await api(`/api/collab-pages/${state.collabPageId}/knowledge`, {
+      method: "POST",
+      body: JSON.stringify({
+        source_kb_id: source.kb_id,
+        source_type: source.type,
+        source_id: source.id,
+      }),
+    });
+    await loadCollabKnowledge();
+    if (append) {
+      const text = state.collabConnection.text;
+      const prefix = text.length ? "\n\n" : "";
+      text.insert(
+        text.length,
+        `${prefix}【共享资料：${item.title}】\n${item.content}`,
+      );
+    }
+    switchCollabPanel("knowledge");
+    toast("资料已带入共同编辑");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 async function createCollabPage(event) {
   event.preventDefault();
   const error = $("#collab-page-error");
@@ -666,9 +834,32 @@ function renderHistoryMessage(message) {
   }
   return `<div class="message assistant">
     <div class="message-label">${message.generated_by === "llm" ? `模型回答 · ${escapeHtml(message.model || "")}` : "本地检索摘录"}</div>
+    ${retrievalMarkup(message.citations || [])}
+    <div class="answer-layer-title">模型补充回答</div>
     <div class="answer-body">${escapeHtml(message.content).replaceAll("\n", "<br>")}</div>
     ${message.warning ? `<div class="answer-warning">${escapeHtml(message.warning)}</div>` : ""}
     ${citationMarkup(message.citations || [])}
+  </div>`;
+}
+
+function retrievalMarkup(results) {
+  if (!results?.length) return "";
+  return `<div class="retrieval-results">
+    <div class="retrieval-results-title">检索到的原文</div>
+    ${results
+      .map(
+        (item, index) => `
+          <article class="retrieval-item">
+            <header>
+              <strong>[${escapeHtml(item.id || `S${index + 1}`)}] ${escapeHtml(
+                item.document_name,
+              )}</strong>
+              <span>${escapeHtml(item.location || "")}</span>
+            </header>
+            <pre>${escapeHtml(item.text || "")}</pre>
+          </article>`,
+      )
+      .join("")}
   </div>`;
 }
 
@@ -701,19 +892,28 @@ async function loadDocuments() {
   state.topics = topics.items;
   renderDocuments();
   renderTopics();
+  renderCollabKnowledgeSources();
   scheduleBackgroundRefresh();
 }
 
 function renderTopics() {
   $("#topics-section").hidden = !state.topics.length;
+  const canEdit = ["owner", "admin", "editor"].includes(state.selectedWorkspace?.role);
   $("#topic-list").innerHTML = state.topics
     .map((topic) => {
       const conflicts = topic.conflicts || [];
       return `
-        <article class="topic-card">
+        <article class="topic-card" draggable="true" data-drag-type="topic" data-drag-id="${escapeHtml(
+          topic.id,
+        )}" data-drag-title="${escapeHtml(topic.title)}" data-open-topic="${escapeHtml(
+          topic.id,
+        )}" title="打开主题知识卡，或拖到协作编辑器">
           <div class="topic-card-top">
             <h3 title="${escapeHtml(topic.title)}">${escapeHtml(topic.title)}</h3>
-            <small>${topic.document_count} 份资料${conflicts.length ? ` · ${conflicts.length} 处冲突` : ""}</small>
+            <div class="topic-card-actions">
+              <small>${topic.document_count} 份资料${conflicts.length ? ` · ${conflicts.length} 处冲突` : ""}</small>
+              ${canEdit ? `<button type="button" data-delete-topic="${escapeHtml(topic.id)}" aria-label="删除主题知识卡">×</button>` : ""}
+            </div>
           </div>
           <p>${escapeHtml(topic.summary || "等待更多内容形成摘要")}</p>
           ${conflicts.length ? `<div class="topic-conflict">存在口径差异：${escapeHtml(conflicts[0].left_document)} 与 ${escapeHtml(conflicts[0].right_document)}</div>` : ""}
@@ -724,6 +924,70 @@ function renderTopics() {
         </article>`;
     })
     .join("");
+}
+
+async function openTopic(topicId) {
+  if (!state.selectedKb) return;
+  try {
+    const topic = await api(
+      `/api/knowledge-bases/${state.selectedKb.id}/topics/${topicId}`,
+    );
+    $("#topic-dialog-title").textContent = topic.title;
+    $("#topic-dialog-summary").textContent =
+      topic.summary || "当前主题还没有生成摘要。";
+    $("#topic-dialog-tags").innerHTML = (topic.tags || [])
+      .map((tag) => `<span class="doc-tag">${escapeHtml(tag)}</span>`)
+      .join("");
+    $("#topic-dialog-documents").innerHTML = topic.documents.length
+      ? topic.documents
+          .map(
+            (document) => `
+              <article class="topic-document-row">
+                <div>
+                  <strong>${escapeHtml(document.name)}</strong>
+                  <small>${escapeHtml(document.category || "未分类")} · ${formatBytes(
+                    document.size_bytes,
+                  )}</small>
+                </div>
+                <a class="button button-secondary" href="/api/documents/${escapeHtml(
+                  document.id,
+                )}/content" target="_blank" rel="noopener">查看原文</a>
+              </article>`,
+          )
+          .join("")
+      : '<div class="list-empty"><strong>主题下已没有资料</strong></div>';
+    $("#topic-dialog-conflicts").innerHTML = (topic.conflicts || []).length
+      ? topic.conflicts
+          .map(
+            (conflict) =>
+              `<div class="topic-conflict">${escapeHtml(
+                conflict.left_document,
+              )} 与 ${escapeHtml(conflict.right_document)}：${escapeHtml(
+                conflict.reason,
+              )}</div>`,
+          )
+          .join("")
+      : "";
+    $("#topic-dialog").showModal();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function deleteTopic(topicId) {
+  if (!state.selectedKb || !window.confirm("删除主题知识卡不会删除原始资料，确定继续吗？")) {
+    return;
+  }
+  try {
+    await api(
+      `/api/knowledge-bases/${state.selectedKb.id}/topics/${topicId}`,
+      { method: "DELETE" },
+    );
+    toast("主题知识卡已删除");
+    await loadDocuments();
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 function renderDocuments() {
@@ -771,7 +1035,9 @@ function renderDocuments() {
     .map((doc) => {
       const ext = escapeHtml((doc.ext || "").replace(".", "").toUpperCase());
       return `
-        <article class="document-row">
+        <article class="document-row" draggable="true" data-drag-type="document" data-drag-id="${escapeHtml(
+          doc.id,
+        )}" data-drag-title="${escapeHtml(doc.name)}">
           <span class="file-icon">${ext || "FILE"}</span>
           <div class="document-main">
             <strong title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</strong>
@@ -883,13 +1149,14 @@ function uploadOne(file) {
 
 function switchView(view) {
   state.activeView = view;
+  const knowledgeVisible = ["knowledge", "documents", "ask"].includes(view);
   $$(".workspace-tab").forEach((button) => {
     const active = button.dataset.view === view;
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-selected", String(active));
   });
-  $("#documents-view").hidden = view !== "documents";
-  $("#ask-view").hidden = view !== "ask";
+  $("#documents-view").hidden = !knowledgeVisible;
+  $("#ask-view").hidden = !knowledgeVisible;
   $("#collab-view").hidden = view !== "collab";
 }
 
@@ -928,6 +1195,8 @@ function addStreamingMessage() {
     "beforeend",
     `<div class="message assistant" id="streaming-message">
       <div class="message-label">知汇正在检索</div>
+      <div class="retrieval-results"></div>
+      <div class="answer-layer-title" hidden>模型补充回答</div>
       <div class="answer-body stream-cursor"></div>
       <div class="stream-meta"></div>
     </div>`,
@@ -1024,7 +1293,13 @@ async function askQuestion(question) {
     let accumulated = "";
     await parseSseResponse(response, (event, data) => {
       if (event === "started") {
-        $(".message-label", streaming).textContent = "知汇正在回答";
+        const retrievalResults = data.retrieval_results || data.citations || [];
+        $(".retrieval-results", streaming).innerHTML =
+          retrievalMarkup(retrievalResults);
+        $(".answer-layer-title", streaming).hidden = !retrievalResults.length;
+        $(".message-label", streaming).textContent = retrievalResults.length
+          ? `已检索到 ${retrievalResults.length} 条原文，正在生成补充回答`
+          : "正在生成补充回答";
       } else if (event === "delta") {
         accumulated += data.text;
         body.textContent = accumulated;
@@ -1033,7 +1308,7 @@ async function askQuestion(question) {
         body.textContent = accumulated;
       } else if (event === "completed") {
         $(".message-label", streaming).textContent = modeLabel(data);
-        body.textContent = data.answer;
+        body.textContent = data.expanded_answer || data.answer;
         body.classList.remove("stream-cursor");
         meta.innerHTML =
           (data.warning
@@ -1408,6 +1683,90 @@ async function saveModelConfig(event) {
   }
 }
 
+async function openModelSettings() {
+  if (!state.selectedWorkspace) return;
+  const error = $("#model-settings-error");
+  error.hidden = true;
+  try {
+    const models = await api(
+      `/api/workspaces/${state.selectedWorkspace.id}/admin/models`,
+    );
+    $("#model-provider").value = "custom";
+    $("#model-settings-llm-url").value = models.llm_base_url || "";
+    $("#model-settings-llm-name").value = models.llm_model || "";
+    $("#model-settings-embedding-url").value = models.embedding_base_url || "";
+    $("#model-settings-embedding-name").value =
+      models.embedding_model === "本地哈希向量" ? "" : models.embedding_model || "";
+    $("#model-settings-llm-key").value = "";
+    $("#model-settings-embedding-key").value = "";
+    $("#model-settings-llm-key").placeholder = models.has_llm_api_key
+      ? "已保存，留空表示保留"
+      : "输入 API Key";
+    $("#model-settings-embedding-key").placeholder = models.has_embedding_api_key
+      ? "已保存，留空表示保留"
+      : "输入 Embedding API Key";
+    $("#model-settings-clear-llm").checked = false;
+    $("#model-settings-clear-embedding").checked = false;
+    $("#model-settings-dialog").showModal();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function applyModelPreset() {
+  const preset = MODEL_PRESETS[$("#model-provider").value];
+  if (!preset) return;
+  $("#model-settings-llm-url").value = preset.url;
+  $("#model-settings-llm-name").value = preset.model;
+}
+
+async function saveModelSettings(event) {
+  event.preventDefault();
+  const error = $("#model-settings-error");
+  error.hidden = true;
+  try {
+    await api(`/api/workspaces/${state.selectedWorkspace.id}/admin/models`, {
+      method: "PUT",
+      body: JSON.stringify({
+        llm_base_url: $("#model-settings-llm-url").value.trim(),
+        llm_model: $("#model-settings-llm-name").value.trim(),
+        llm_api_key: $("#model-settings-llm-key").value || null,
+        clear_llm_api_key: $("#model-settings-clear-llm").checked,
+        embedding_base_url: $("#model-settings-embedding-url").value.trim(),
+        embedding_model: $("#model-settings-embedding-name").value.trim(),
+        embedding_api_key: $("#model-settings-embedding-key").value || null,
+        clear_embedding_api_key: $("#model-settings-clear-embedding").checked,
+      }),
+    });
+    $("#llm-status").innerHTML =
+      "<b>模型已配置</b><br>回答会先展示检索原文，再生成补充回答";
+    toast("模型配置已保存");
+    $("#model-settings-dialog").close();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function testModelSettings() {
+  const button = $("#test-model-settings");
+  const error = $("#model-settings-error");
+  error.hidden = true;
+  button.disabled = true;
+  try {
+    const result = await api(
+      `/api/workspaces/${state.selectedWorkspace.id}/admin/models/test`,
+      { method: "POST" },
+    );
+    toast(`模型连接成功：${result.model}`);
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function login(event, mode) {
   event.preventDefault();
   const error = $("#auth-error");
@@ -1568,6 +1927,42 @@ function bindEvents() {
     state.documentStatus = event.target.value;
     renderDocuments();
   });
+  $("#topic-list").addEventListener("click", (event) => {
+    const deleteButton = event.target.closest("[data-delete-topic]");
+    if (deleteButton) {
+      event.stopPropagation();
+      deleteTopic(deleteButton.dataset.deleteTopic);
+      return;
+    }
+    const card = event.target.closest("[data-open-topic]");
+    if (card) openTopic(card.dataset.openTopic);
+  });
+  $("#document-list").addEventListener("dragstart", (event) => {
+    const row = event.target.closest("[data-drag-type]");
+    if (!row || !state.selectedKb) return;
+    const payload = JSON.stringify({
+      type: row.dataset.dragType,
+      id: row.dataset.dragId,
+      title: row.dataset.dragTitle,
+      kb_id: state.selectedKb.id,
+    });
+    event.dataTransfer.setData("application/x-zhihui-knowledge", payload);
+    event.dataTransfer.setData("text/plain", payload);
+    event.dataTransfer.effectAllowed = "copy";
+  });
+  $("#topic-list").addEventListener("dragstart", (event) => {
+    const card = event.target.closest("[data-drag-type]");
+    if (!card || !state.selectedKb) return;
+    const payload = JSON.stringify({
+      type: card.dataset.dragType,
+      id: card.dataset.dragId,
+      title: card.dataset.dragTitle,
+      kb_id: state.selectedKb.id,
+    });
+    event.dataTransfer.setData("application/x-zhihui-knowledge", payload);
+    event.dataTransfer.setData("text/plain", payload);
+    event.dataTransfer.effectAllowed = "copy";
+  });
   const dropZone = $("#drop-zone");
   ["dragenter", "dragover"].forEach((type) => {
     dropZone.addEventListener(type, (event) => {
@@ -1626,6 +2021,10 @@ function bindEvents() {
   });
   $("#members-button").addEventListener("click", openMembers);
   $("#admin-button").addEventListener("click", openAdminCenter);
+  $("#model-settings-button").addEventListener("click", openModelSettings);
+  $("#model-settings-form").addEventListener("submit", saveModelSettings);
+  $("#model-provider").addEventListener("change", applyModelPreset);
+  $("#test-model-settings").addEventListener("click", testModelSettings);
   $("#model-config-form").addEventListener("submit", saveModelConfig);
   $("#quota-form").addEventListener("submit", saveWorkspaceQuota);
   $("#kb-access-button").addEventListener("click", openKnowledgeBaseAccess);
@@ -1667,6 +2066,61 @@ function bindEvents() {
   $("#collab-version-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-restore-version]");
     if (button) restoreCollabVersion(button.dataset.restoreVersion);
+  });
+  $("#collab-knowledge-list").addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-remove-collab-knowledge]");
+    if (remove) {
+      removeCollabKnowledge(remove.dataset.removeCollabKnowledge);
+      return;
+    }
+    const open = event.target.closest("[data-open-collab-knowledge]");
+    if (open) openCollabKnowledge(open.dataset.openCollabKnowledge);
+  });
+  $("#collab-knowledge-sources").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-attach-source]");
+    if (!button || !state.selectedKb) return;
+    const [type, id] = button.dataset.attachSource.split(":", 2);
+    attachKnowledgeToCollab({
+      type,
+      id,
+      title: "",
+      kb_id: state.selectedKb.id,
+    });
+  });
+  $("#collab-knowledge-sources").addEventListener("dragstart", (event) => {
+    const source = event.target.closest("[data-source-type]");
+    if (!source || !state.selectedKb) return;
+    const payload = JSON.stringify({
+      type: source.dataset.sourceType,
+      id: source.dataset.sourceId,
+      title: source.dataset.sourceTitle,
+      kb_id: state.selectedKb.id,
+    });
+    event.dataTransfer.setData("application/x-zhihui-knowledge", payload);
+    event.dataTransfer.setData("text/plain", payload);
+    event.dataTransfer.effectAllowed = "copy";
+  });
+  const collabEditorCard = $("#collab-editor-card");
+  collabEditorCard.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    collabEditorCard.classList.add("is-drop-target");
+  });
+  collabEditorCard.addEventListener("dragleave", () => {
+    collabEditorCard.classList.remove("is-drop-target");
+  });
+  collabEditorCard.addEventListener("drop", (event) => {
+    collabEditorCard.classList.remove("is-drop-target");
+    const raw =
+      event.dataTransfer.getData("application/x-zhihui-knowledge") ||
+      event.dataTransfer.getData("text/plain");
+    if (!raw) return;
+    event.preventDefault();
+    try {
+      attachKnowledgeToCollab(JSON.parse(raw));
+    } catch {
+      toast("无法识别拖入的知识资料", true);
+    }
   });
   $("#invite-form").addEventListener("submit", inviteMember);
   $("#member-list").addEventListener("change", async (event) => {

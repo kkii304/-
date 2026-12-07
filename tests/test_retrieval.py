@@ -78,3 +78,31 @@ def test_hybrid_search_can_rank_with_vector_signal():
     assert results[0]["id"] == "vector"
     assert results[0]["vector_rank"] == 1
 
+
+def test_rag_acronym_survives_generic_question_wording():
+    chunks = [
+        {
+            "id": "rag",
+            "document_id": "d1",
+            "document_name": "RAG 知识库方案.md",
+            "text": "RAG 使用向量检索召回资料，再把证据交给大模型生成回答。",
+            "location": "第 1 段",
+            "search_tokens": json.dumps(["rag", "向量", "检索", "大模型"]),
+            "embedding": json.dumps(local_embedding("RAG 向量检索 大模型")),
+            "embedding_source": "local_hash_v1",
+        },
+        {
+            "id": "unrelated",
+            "document_id": "d2",
+            "document_name": "行政问题汇总.txt",
+            "text": "办公室网络和门禁问题的处理流程。",
+            "location": "全文",
+            "search_tokens": json.dumps(["办公", "网络", "门禁", "问题", "流程"]),
+            "embedding": json.dumps(local_embedding("办公室网络门禁问题")),
+            "embedding_source": "local_hash_v1",
+        },
+    ]
+    results = hybrid_search(chunks, "与RAG有关的问题", top_k=2)
+    assert results[0]["id"] == "rag"
+    assert results[0]["term_coverage"] > 0
+
