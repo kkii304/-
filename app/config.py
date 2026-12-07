@@ -9,7 +9,8 @@ from dotenv import load_dotenv
 
 
 BASE_DIR = Path(__file__).resolve().parents[1]
-load_dotenv(BASE_DIR / ".env")
+ENV_FILE = Path(os.getenv("ZHIHUI_ENV_FILE", str(BASE_DIR / ".env")))
+load_dotenv(ENV_FILE)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -60,6 +61,7 @@ class Settings:
     collab_enabled: bool
     collab_port: int
     collab_ws_url: str
+    collab_transport: str
     collab_secret: str
     app_public_url: str
     require_email_verification: bool
@@ -72,6 +74,7 @@ class Settings:
     sms_webhook_url: str
     sms_api_key: str
     phone_code_ttl_seconds: int
+    trusted_proxy_headers: bool
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -108,6 +111,7 @@ class Settings:
             collab_enabled=_env_bool("COLLAB_ENABLED", True),
             collab_port=int(os.getenv("COLLAB_PORT", "8090")),
             collab_ws_url=os.getenv("COLLAB_WS_URL", "").strip(),
+            collab_transport=os.getenv("COLLAB_TRANSPORT", "websocket").strip().lower(),
             collab_secret=os.getenv("COLLAB_SECRET", "").strip()
             or secrets.token_urlsafe(32),
             app_public_url=os.getenv(
@@ -125,11 +129,27 @@ class Settings:
             sms_webhook_url=os.getenv("SMS_WEBHOOK_URL", "").strip(),
             sms_api_key=os.getenv("SMS_API_KEY", "").strip(),
             phone_code_ttl_seconds=int(os.getenv("PHONE_CODE_TTL_SECONDS", "300")),
+            trusted_proxy_headers=_env_bool("TRUSTED_PROXY_HEADERS", False),
         )
 
     def ensure_directories(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.upload_dir.mkdir(parents=True, exist_ok=True)
+
+    def validate_production(self) -> None:
+        if self.app_env != "production":
+            return
+        problems = []
+        if not self.cookie_secure:
+            problems.append("COOKIE_SECURE must be true")
+        if not self.app_public_url.startswith("https://"):
+            problems.append("APP_PUBLIC_URL must use https://")
+        if len(self.collab_secret) < 32:
+            problems.append("COLLAB_SECRET must contain at least 32 characters")
+        if self.collab_transport not in {"websocket", "http"}:
+            problems.append("COLLAB_TRANSPORT must be websocket or http")
+        if problems:
+            raise RuntimeError("Invalid production configuration: " + "; ".join(problems))
 
 
 DEFAULT_SETTINGS = Settings.from_env()

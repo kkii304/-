@@ -126,7 +126,10 @@
         <span id="user-avatar" class="avatar">U</span>
         <div>
           <strong id="user-email"></strong>
-          <button id="logout-button" type="button">退出登录</button>
+          <div class="user-card-actions">
+            <button id="logout-button" type="button">退出登录</button>
+            <button id="delete-account-button" class="danger-link" type="button">注销账号</button>
+          </div>
         </div>
       </div>
     </aside>
@@ -200,6 +203,15 @@
             <h2>知识资料</h2>
             <span id="document-list-summary">还没有资料</span>
           </div>
+          <div class="document-toolbar">
+            <input id="document-search" type="search" placeholder="搜索文件名、标签或摘要…" aria-label="搜索资料">
+            <select id="document-status-filter" aria-label="按处理状态筛选">
+              <option value="all">全部状态</option>
+              <option value="ready">可检索</option>
+              <option value="processing">处理中</option>
+              <option value="failed">处理失败</option>
+            </select>
+          </div>
           <div id="document-list" class="document-list"></div>
         </div>
 
@@ -270,6 +282,28 @@
                 <span id="collab-mode"></span>
               </footer>
             </section>
+            <aside class="collab-side-card">
+              <div class="collab-side-tabs" role="tablist" aria-label="知识卡协作工具">
+                <button class="is-active" type="button" data-collab-panel="comments" role="tab">评论</button>
+                <button type="button" data-collab-panel="versions" role="tab">版本</button>
+              </div>
+              <div id="collab-comments-panel" class="collab-side-panel">
+                <form id="collab-comment-form" class="collab-comment-form">
+                  <textarea id="collab-comment-input" rows="3" maxlength="2000" placeholder="补充问题、讨论结论或待办…" required></textarea>
+                  <button class="button button-primary" type="submit">发表评论</button>
+                </form>
+                <div id="collab-comment-list" class="collab-comment-list">
+                  <div class="list-empty"><strong>还没有评论</strong>用评论记录讨论和修改意见。</div>
+                </div>
+              </div>
+              <div id="collab-versions-panel" class="collab-side-panel" hidden>
+                <button id="save-collab-version" class="button button-secondary button-wide" type="button">保存当前版本</button>
+                <p class="collab-side-hint">命名版本用于保留重要节点，恢复时会生成新的同步记录。</p>
+                <div id="collab-version-list" class="collab-version-list">
+                  <div class="list-empty"><strong>还没有命名版本</strong>完成重要编辑后保存一个版本。</div>
+                </div>
+              </div>
+            </aside>
           </div>
         </div>
       </section>
@@ -328,6 +362,10 @@
       <h2>团队成员与权限</h2>
       <p id="members-caption">所有者和管理员可以邀请成员、调整角色。</p>
       <div id="member-list" class="member-list"></div>
+      <div id="pending-invites-section" class="admin-section" hidden>
+        <h3>待接受邀请</h3>
+        <div id="pending-invite-list" class="member-list"></div>
+      </div>
       <form id="invite-form" class="invite-form">
         <label>成员邮箱
           <input id="invite-email" type="email" placeholder="member@example.com" required>
@@ -409,6 +447,20 @@
           <label class="inline-check"><input id="clear-embedding-key" type="checkbox"> 清除 Embedding 密钥</label>
           <p id="model-config-error" class="form-error" role="alert" hidden></p>
           <button class="button button-primary" type="submit">保存模型配置</button>
+        </form>
+      </div>
+      <div class="admin-section">
+        <h3>团队额度</h3>
+        <div id="admin-quota-usage" class="model-status-grid"></div>
+        <form id="quota-form" class="model-config-form">
+          <label>每月提问上限
+            <input id="quota-questions" type="number" min="0" step="1" placeholder="0 表示不限制">
+          </label>
+          <label>存储上限（MB）
+            <input id="quota-storage-mb" type="number" min="0" step="1" placeholder="0 表示不限制">
+          </label>
+          <p class="form-note">额度按团队工作区统一计算；0 表示不限制。</p>
+          <button class="button button-primary" type="submit">保存团队额度</button>
         </form>
       </div>
       <div class="admin-section">

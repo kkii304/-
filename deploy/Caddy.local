@@ -1,0 +1,11 @@
+http://:{$LOCAL_WEB_PORT:8080} {
+    bind 127.0.0.1
+
+    handle /collaboration* {
+        reverse_proxy 127.0.0.1:{$LOCAL_COLLAB_PORT:8090}
+    }
+
+    handle {
+        reverse_proxy 127.0.0.1:{$LOCAL_APP_PORT:8000}
+    }
+}

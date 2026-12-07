@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import asyncio
 import hashlib
+import ipaddress
 import os
 import re
 import secrets
@@ -35,7 +36,7 @@ from .answering import (
     select_used_citations,
 )
 from .config import BASE_DIR, DEFAULT_SETTINGS, Settings
-from .db import Database, new_id
+from .db import AccountDeletionBlocked, Database, new_id
 from .embeddings import embedding_configured
 from .file_types import ALL_UPLOAD_LIMITS, ARCHIVE_LIMITS
 from .ingestion import prepare_queued_document
@@ -83,6 +84,14 @@ class TokenRequest(BaseModel):
 class PasswordResetRequest(BaseModel):
     token: str = Field(min_length=20, max_length=200)
     password: str = Field(min_length=8, max_length=128)
+
+
+class AccountDeleteRequest(BaseModel):
+    confirmation: str = Field(pattern="^DELETE$")
+
+
+class InvitationAcceptRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
 
 
 class PhoneRequest(BaseModel):
@@ -143,6 +152,23 @@ class CollabPageCreate(BaseModel):
     title: str = Field(default="未命名知识卡", min_length=1, max_length=100)
 
 
+class CollabUpdateRequest(BaseModel):
+    update: str = Field(min_length=4, max_length=2_000_000)
+
+
+class CollabCommentCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=2_000)
+
+
+class CollabCommentResolve(BaseModel):
+    resolved: bool = True
+
+
+class CollabVersionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    content: str = Field(default="", max_length=2_000_000)
+
+
 class ModelConfigUpdate(BaseModel):
     llm_base_url: str = Field(default="", max_length=500)
     llm_model: str = Field(default="", max_length=200)
@@ -152,6 +178,11 @@ class ModelConfigUpdate(BaseModel):
     embedding_model: str = Field(default="", max_length=200)
     embedding_api_key: str | None = Field(default=None, max_length=1000)
     clear_embedding_api_key: bool = False
+
+
+class WorkspaceQuotaUpdate(BaseModel):
+    monthly_questions: int = Field(default=0, ge=0, le=10_000_000)
+    storage_bytes: int = Field(default=0, ge=0, le=10**15)
 
 
 def normalize_email(email: str) -> str:
@@ -238,6 +269,25 @@ def extract_session_token(request: Request) -> str | None:
     return request.cookies.get(SESSION_COOKIE)
 
 
+def resolve_client_ip(request: Request, settings: Settings) -> str:
+    fallback = request.client.host if request.client else "unknown"
+    if not settings.trusted_proxy_headers:
+        return fallback
+    candidates = [
+        request.headers.get("cf-connecting-ip", "").strip(),
+        request.headers.get("x-real-ip", "").strip(),
+    ]
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        candidates.append(forwarded.split(",", 1)[0].strip())
+    for candidate in candidates:
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            continue
+    return fallback
+
+
 def get_current_user(request: Request) -> dict[str, Any]:
     token = extract_session_token(request)
     if not token:
@@ -254,6 +304,7 @@ CurrentUser = Annotated[dict[str, Any], Depends(get_current_user)]
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     active_settings = settings or DEFAULT_SETTINGS
+    active_settings.validate_production()
     active_settings.ensure_directories()
     database = Database(active_settings.database_url or active_settings.db_path)
     database.initialize()
@@ -299,7 +350,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title=active_settings.app_name,
-        version="0.5.0",
+        version="0.6.0",
         description="单人可运行的私有 RAG 知识库 MVP",
         docs_url="/api/docs" if active_settings.app_env != "production" else None,
         redoc_url=None,
@@ -336,7 +387,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 limit_rule = (5, 600, "auth-phone")
             if limit_rule:
                 limit, window, category = limit_rule
-                client_ip = request.client.host if request.client else "unknown"
+                client_ip = resolve_client_ip(request, active_settings)
                 allowed, retry_after = rate_limiter.allow(
                     f"{category}:{client_ip}",
                     limit=limit,
@@ -382,13 +433,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if kb["role"] not in {"owner", "admin", "editor"}:
             raise HTTPException(status_code=403, detail="当前角色没有编辑权限")
 
+    def enforce_question_quota(workspace_id: str) -> None:
+        quota = database.get_workspace_quota(workspace_id)
+        limit = int(quota["monthly_questions"] or 0)
+        if not limit:
+            return
+        used = database.get_workspace_monthly_question_count(workspace_id)
+        if used >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail=f"本月团队提问额度已用完（{used}/{limit}）",
+            )
+
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(static_dir / "index.html")
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "app": active_settings.app_name, "version": "0.5.0"}
+        database_ready = database.ping()
+        worker = getattr(app.state, "worker", None)
+        worker_ready = bool(
+            worker
+            and worker._thread.is_alive()
+            and not worker._stop.is_set()
+        )
+        payload = {
+            "status": "ok" if database_ready and worker_ready else "degraded",
+            "app": active_settings.app_name,
+            "version": "0.6.0",
+            "checks": {
+                "database": "ok" if database_ready else "failed",
+                "worker": "ok" if worker_ready else "failed",
+            },
+        }
+        return JSONResponse(
+            content=payload,
+            status_code=200 if payload["status"] == "ok" else 503,
+        )
 
     @app.get("/api/config")
     def public_config():
@@ -453,6 +535,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if "UNIQUE constraint failed" in str(exc):
                 raise HTTPException(status_code=409, detail="该邮箱已注册") from exc
             raise
+        accepted_workspaces = database.accept_pending_invitations(
+            user_id=user["id"],
+            email=email,
+        )
+        for workspace_id in accepted_workspaces:
+            database.add_audit_event(
+                user_id=user["id"],
+                action="workspace.invitation.accept",
+                resource_type="workspace",
+                resource_id=workspace_id,
+            )
         raw_token = new_session_token()
         if active_settings.require_email_verification:
             delivery = issue_email_verification(user["id"], email)
@@ -510,6 +603,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             database.delete_session(token_hash(token))
         response.delete_cookie(SESSION_COOKIE, path="/")
         return {"ok": True}
+
+    @app.delete("/api/account")
+    def delete_current_account(
+        payload: AccountDeleteRequest,
+        user: CurrentUser,
+    ):
+        try:
+            deleted = database.delete_account(user["id"])
+        except AccountDeletionBlocked as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        cleanup_errors = []
+        storage = get_storage(active_settings)
+        for storage_path in deleted["storage_paths"]:
+            try:
+                storage.delete(storage_path)
+            except Exception as exc:
+                cleanup_errors.append(f"文件清理失败：{exc}")
+        collab_dir = active_settings.data_dir / "collab"
+        for page_id in deleted["page_ids"]:
+            try:
+                (collab_dir / f"{page_id}.bin").unlink(missing_ok=True)
+            except OSError as exc:
+                cleanup_errors.append(f"协同快照清理失败：{exc}")
+        response = JSONResponse(
+            {"ok": True, "cleanup_warnings": cleanup_errors}
+        )
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
 
     @app.get("/api/auth/me")
     def me(user: CurrentUser):
@@ -709,10 +830,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="工作区不存在")
         if membership["is_personal"]:
             raise HTTPException(status_code=409, detail="个人工作区仅自己可见")
-        return {
+        result = {
             "items": database.list_workspace_members(workspace_id),
             "current_role": membership["role"],
         }
+        if membership["role"] in {"owner", "admin"}:
+            result["invitations"] = database.list_workspace_invitations(workspace_id)
+        return result
 
     @app.post("/api/workspaces/{workspace_id}/members")
     def invite_workspace_member(
@@ -723,23 +847,115 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_workspace_manager(workspace_id, user)
         email = normalize_email(payload.email)
         invited = database.get_user_by_email(email)
-        if not invited:
-            raise HTTPException(status_code=404, detail="该邮箱尚未注册知汇账号")
-        if database.get_workspace_membership(workspace_id, invited["id"]):
-            raise HTTPException(status_code=409, detail="该用户已在工作区中")
-        database.add_workspace_member(
+        if invited:
+            if database.get_workspace_membership(workspace_id, invited["id"]):
+                raise HTTPException(status_code=409, detail="该用户已在工作区中")
+            database.add_workspace_member(
+                workspace_id=workspace_id,
+                user_id=invited["id"],
+                role=payload.role,
+            )
+            database.add_audit_event(
+                user_id=user["id"],
+                action="workspace.member.invite",
+                resource_type="workspace",
+                resource_id=workspace_id,
+                metadata={"member_id": invited["id"], "role": payload.role},
+            )
+            return {"ok": True, "status": "member_added"}
+
+        raw_token = new_session_token()
+        invitation = database.create_workspace_invitation(
             workspace_id=workspace_id,
-            user_id=invited["id"],
+            email=email,
             role=payload.role,
+            invited_by=user["id"],
+            token_hash=token_hash(raw_token),
+            expires_at=token_expiry(7 * 24 * 60),
         )
+        invitation_url = (
+            f"{active_settings.app_public_url}/invite"
+            f"?token={quote(raw_token)}"
+        )
+        try:
+            delivery = send_email(
+                settings=active_settings,
+                recipient=email,
+                subject="邀请你加入知汇团队",
+                text_body=(
+                    f"{user['email']} 邀请你以 {payload.role} 角色加入团队。\n"
+                    f"打开以下链接并在 7 天内完成注册或登录：\n{invitation_url}"
+                ),
+                html_body=(
+                    f"<p>{user['email']} 邀请你加入知汇团队。</p>"
+                    f'<p><a href="{invitation_url}">接受邀请</a></p>'
+                ),
+            )
+        except Exception:
+            delivery = "delivery_failed"
         database.add_audit_event(
             user_id=user["id"],
-            action="workspace.member.invite",
+            action="workspace.invitation.create",
             resource_type="workspace",
             resource_id=workspace_id,
-            metadata={"member_id": invited["id"], "role": payload.role},
+            metadata={"email": email, "role": payload.role},
+        )
+        return {
+            "ok": True,
+            "status": "invited",
+            "delivery": delivery,
+            "invitation": invitation,
+            "invitation_url": (
+                invitation_url
+                if active_settings.app_env != "production"
+                else None
+            ),
+        }
+
+    @app.delete("/api/workspaces/{workspace_id}/invitations/{invitation_id}")
+    def revoke_workspace_invitation(
+        workspace_id: str,
+        invitation_id: str,
+        user: CurrentUser,
+    ):
+        require_workspace_manager(workspace_id, user)
+        if not database.revoke_workspace_invitation(workspace_id, invitation_id):
+            raise HTTPException(status_code=404, detail="邀请不存在或已失效")
+        database.add_audit_event(
+            user_id=user["id"],
+            action="workspace.invitation.revoke",
+            resource_type="workspace",
+            resource_id=workspace_id,
+            metadata={"invitation_id": invitation_id},
         )
         return {"ok": True}
+
+    @app.post("/api/invitations/accept")
+    def accept_workspace_invitation(
+        payload: InvitationAcceptRequest,
+        user: CurrentUser,
+    ):
+        workspace_id = database.accept_workspace_invitation(
+            token_hash=token_hash(payload.token),
+            user_id=user["id"],
+            email=user["email"],
+        )
+        if not workspace_id:
+            raise HTTPException(
+                status_code=400,
+                detail="邀请无效、已过期，或与当前登录邮箱不一致",
+            )
+        database.add_audit_event(
+            user_id=user["id"],
+            action="workspace.invitation.accept",
+            resource_type="workspace",
+            resource_id=workspace_id,
+        )
+        return {"ok": True, "workspace_id": workspace_id}
+
+    @app.get("/invite", include_in_schema=False)
+    def invitation_page():
+        return FileResponse(static_dir / "invite.html")
 
     @app.patch("/api/workspaces/{workspace_id}/members/{member_id}")
     def update_workspace_member(
@@ -835,6 +1051,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
             "ocr_enabled": ocr_available(active_settings),
         }
+
+    @app.get("/api/workspaces/{workspace_id}/admin/quota")
+    def workspace_admin_quota(workspace_id: str, user: CurrentUser):
+        require_workspace_manager(workspace_id, user)
+        quota = database.get_workspace_quota(workspace_id)
+        return {
+            **quota,
+            "questions_used": database.get_workspace_monthly_question_count(
+                workspace_id
+            ),
+            "storage_used_bytes": database.get_workspace_storage_bytes(workspace_id),
+        }
+
+    @app.put("/api/workspaces/{workspace_id}/admin/quota")
+    def update_workspace_quota(
+        workspace_id: str,
+        payload: WorkspaceQuotaUpdate,
+        user: CurrentUser,
+    ):
+        require_workspace_manager(workspace_id, user)
+        database.save_workspace_quota(
+            workspace_id=workspace_id,
+            monthly_questions=payload.monthly_questions,
+            storage_bytes=payload.storage_bytes,
+        )
+        database.add_audit_event(
+            user_id=user["id"],
+            action="workspace.quota.update",
+            resource_type="workspace",
+            resource_id=workspace_id,
+            metadata=payload.model_dump(),
+        )
+        return workspace_admin_quota(workspace_id, user)
 
     @app.put("/api/workspaces/{workspace_id}/admin/models")
     def update_workspace_models(
@@ -1046,6 +1295,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     destination.write(chunk)
             if size == 0:
                 raise HTTPException(status_code=422, detail="文件为空")
+            quota = database.get_workspace_quota(kb["workspace_id"])
+            storage_limit = int(quota["storage_bytes"] or 0)
+            if storage_limit:
+                used = database.get_workspace_storage_bytes(kb["workspace_id"])
+                if used + size > storage_limit:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            "团队存储额度不足：当前已用 "
+                            f"{used / (1024 * 1024):.1f} MB，"
+                            f"额度 {storage_limit / (1024 * 1024):.1f} MB"
+                        ),
+                    )
 
             if ext in ARCHIVE_LIMITS:
                 temp_path.replace(archive_path)
@@ -1271,10 +1533,157 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "token": token,
             "ws_url": ws_url,
+            "transport": active_settings.collab_transport,
             "can_edit": can_edit,
             "expires_at": expires_at,
             "page": page,
         }
+
+    @app.get("/api/collab-pages/{page_id}/http-state")
+    def get_collab_http_state(page_id: str, user: CurrentUser):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        kb = require_kb(page["kb_id"], user["id"])
+        return {
+            "can_edit": kb["role"] in {"owner", "admin", "editor"},
+            "items": database.list_collab_updates(page_id),
+        }
+
+    @app.post("/api/collab-pages/{page_id}/http-updates", status_code=201)
+    def add_collab_http_update(
+        page_id: str,
+        payload: CollabUpdateRequest,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        kb = require_kb(page["kb_id"], user["id"])
+        require_edit(kb)
+        updated = database.add_collab_update(
+            page_id=page_id,
+            user_id=user["id"],
+            update_data=payload.update,
+        )
+        return updated
+
+    @app.get("/api/collab-pages/{page_id}/comments")
+    def list_collab_comments(page_id: str, user: CurrentUser):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        require_kb(page["kb_id"], user["id"])
+        return {"items": database.list_collab_comments(page_id)}
+
+    @app.post("/api/collab-pages/{page_id}/comments", status_code=201)
+    def create_collab_comment(
+        page_id: str,
+        payload: CollabCommentCreate,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        require_kb(page["kb_id"], user["id"])
+        body = payload.body.strip()
+        if not body:
+            raise HTTPException(status_code=422, detail="评论内容不能为空")
+        comment = database.add_collab_comment(
+            page_id=page_id,
+            user_id=user["id"],
+            author_email=user["email"],
+            body=body,
+        )
+        database.add_audit_event(
+            user_id=user["id"],
+            action="collab.comment.create",
+            resource_type="collab_page",
+            resource_id=page_id,
+        )
+        return comment
+
+    @app.patch("/api/collab-pages/{page_id}/comments/{comment_id}")
+    def resolve_collab_comment(
+        page_id: str,
+        comment_id: str,
+        payload: CollabCommentResolve,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        comment = database.get_collab_comment(comment_id)
+        if not page or not comment or comment["page_id"] != page_id:
+            raise HTTPException(status_code=404, detail="评论不存在")
+        kb = require_kb(page["kb_id"], user["id"])
+        require_edit(kb)
+        database.set_collab_comment_resolved(comment_id, payload.resolved)
+        return {"ok": True}
+
+    @app.delete("/api/collab-pages/{page_id}/comments/{comment_id}")
+    def delete_collab_comment(
+        page_id: str,
+        comment_id: str,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        comment = database.get_collab_comment(comment_id)
+        if not page or not comment or comment["page_id"] != page_id:
+            raise HTTPException(status_code=404, detail="评论不存在")
+        kb = require_kb(page["kb_id"], user["id"])
+        if comment["user_id"] != user["id"] and kb["role"] not in {"owner", "admin"}:
+            raise HTTPException(status_code=403, detail="没有删除该评论的权限")
+        database.delete_collab_comment(comment_id)
+        return {"ok": True}
+
+    @app.get("/api/collab-pages/{page_id}/versions")
+    def list_collab_versions(page_id: str, user: CurrentUser):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        require_kb(page["kb_id"], user["id"])
+        return {"items": database.list_collab_versions(page_id)}
+
+    @app.post("/api/collab-pages/{page_id}/versions", status_code=201)
+    def create_collab_version(
+        page_id: str,
+        payload: CollabVersionCreate,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        if not page:
+            raise HTTPException(status_code=404, detail="知识卡不存在")
+        kb = require_kb(page["kb_id"], user["id"])
+        require_edit(kb)
+        name = payload.name.strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="版本名称不能为空")
+        version = database.create_collab_version(
+            page_id=page_id,
+            name=name,
+            content=payload.content,
+            user_id=user["id"],
+            author_email=user["email"],
+        )
+        database.add_audit_event(
+            user_id=user["id"],
+            action="collab.version.create",
+            resource_type="collab_page",
+            resource_id=page_id,
+        )
+        return version
+
+    @app.get("/api/collab-pages/{page_id}/versions/{version_id}")
+    def get_collab_version(
+        page_id: str,
+        version_id: str,
+        user: CurrentUser,
+    ):
+        page = database.get_collab_page(page_id)
+        version = database.get_collab_version(version_id)
+        if not page or not version or version["page_id"] != page_id:
+            raise HTTPException(status_code=404, detail="版本不存在")
+        require_kb(page["kb_id"], user["id"])
+        return version
 
     @app.post("/api/conversations/{conversation_id}/messages/stream")
     async def stream_message(
@@ -1291,6 +1700,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             active_settings,
             kb["workspace_id"],
         )
+        enforce_question_quota(kb["workspace_id"])
         question = payload.question.strip()
         database.add_message(
             conversation_id=conversation_id,
@@ -1412,6 +1822,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/knowledge-bases/{kb_id}/ask")
     def ask(kb_id: str, payload: AskRequest, user: CurrentUser):
         kb = require_kb(kb_id, user["id"])
+        enforce_question_quota(kb["workspace_id"])
         chunks = database.list_chunks_for_kb(kb_id)
         answer_settings = effective_settings(
             database,

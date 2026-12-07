@@ -6,6 +6,8 @@ const state = {
   knowledgeBases: [],
   selectedKb: null,
   documents: [],
+  documentQuery: "",
+  documentStatus: "all",
   topics: [],
   conversations: [],
   conversationId: null,
@@ -13,6 +15,9 @@ const state = {
   collabConnection: null,
   collabPageId: null,
   collabCanEdit: false,
+  collabComments: [],
+  collabVersions: [],
+  collabSidePanel: "comments",
   config: null,
   activeView: "documents",
   asking: false,
@@ -50,6 +55,16 @@ function formatDate(value) {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
+  }).format(new Date(value));
+}
+
+function formatDateTime(value) {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
   }).format(new Date(value));
 }
 
@@ -126,8 +141,34 @@ async function loadInitialData() {
     state.user = me.user;
     showApp();
     await loadWorkspacesAndKbs();
+    await acceptInviteFromUrl();
   } catch {
     showAuth();
+  }
+}
+
+async function acceptInviteFromUrl() {
+  const url = new URL(window.location.href);
+  const token = url.searchParams.get("invite_token");
+  if (!token) return;
+  try {
+    const result = await api("/api/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+    url.searchParams.delete("invite_token");
+    window.history.replaceState({}, "", url);
+    toast("已接受团队邀请");
+    await loadWorkspacesAndKbs();
+    const invitedWorkspace = state.workspaces.find(
+      (workspace) => workspace.id === result.workspace_id,
+    );
+    if (invitedWorkspace) {
+      state.selectedWorkspace = invitedWorkspace;
+      await loadWorkspacesAndKbs();
+    }
+  } catch (error) {
+    toast(error.message, true);
   }
 }
 
@@ -267,12 +308,16 @@ function disconnectCollab() {
   state.collabConnection?.destroy();
   state.collabConnection = null;
   state.collabPageId = null;
+  state.collabComments = [];
+  state.collabVersions = [];
   $("#collab-page-title").textContent = "选择或新建知识卡";
   $("#collab-status").textContent = "未连接";
   $("#collab-presence").textContent = "0 人在线";
   $("#collab-mode").textContent = "";
   $("#collab-editor").value = "";
   $("#collab-editor").disabled = true;
+  renderCollabComments();
+  renderCollabVersions();
 }
 
 async function connectCollabPage(pageId) {
@@ -293,6 +338,8 @@ async function connectCollabPage(pageId) {
       url: access.ws_url,
       pageId: page.id,
       token: access.token,
+      transport: access.transport,
+      canEdit: access.can_edit,
       userName: state.user.email,
       onSynced: () => {
         $("#collab-status").textContent = "已同步";
@@ -314,6 +361,7 @@ async function connectCollabPage(pageId) {
       },
     });
     state.collabConnection = connection;
+    await Promise.all([loadCollabComments(page.id), loadCollabVersions(page.id)]);
   } catch (error) {
     $("#collab-status").textContent = "连接失败";
     toast(error.message, true);
@@ -360,6 +408,183 @@ function bindCollabText(connection) {
       if (nextEnd > start) ytext.insert(start, next.slice(start, nextEnd));
     }, "local-editor");
   };
+}
+
+function switchCollabPanel(panel) {
+  state.collabSidePanel = panel;
+  $$("[data-collab-panel]").forEach((button) => {
+    button.classList.toggle("is-active", button.dataset.collabPanel === panel);
+  });
+  $("#collab-comments-panel").hidden = panel !== "comments";
+  $("#collab-versions-panel").hidden = panel !== "versions";
+}
+
+async function loadCollabComments(pageId = state.collabPageId) {
+  if (!pageId) {
+    state.collabComments = [];
+    renderCollabComments();
+    return;
+  }
+  const data = await api(`/api/collab-pages/${pageId}/comments`);
+  if (state.collabPageId !== pageId) return;
+  state.collabComments = data.items || [];
+  renderCollabComments();
+}
+
+function renderCollabComments() {
+  const list = $("#collab-comment-list");
+  if (!state.collabComments.length) {
+    list.innerHTML =
+      '<div class="list-empty"><strong>还没有评论</strong>用评论记录讨论和修改意见。</div>';
+    return;
+  }
+  const canModerate = ["owner", "admin"].includes(state.selectedWorkspace?.role);
+  list.innerHTML = state.collabComments
+    .map((comment) => {
+      const canDelete = canModerate || comment.user_id === state.user?.id;
+      return `
+        <article class="collab-comment ${comment.resolved_at ? "is-resolved" : ""}">
+          <div class="collab-comment-head">
+            <strong>${escapeHtml(comment.author_email)}</strong>
+            <small>${escapeHtml(formatDateTime(comment.created_at))}</small>
+          </div>
+          <p>${escapeHtml(comment.body)}</p>
+          <div class="collab-comment-actions">
+            ${
+              state.collabCanEdit
+                ? `<button type="button" data-resolve-comment="${escapeHtml(comment.id)}">${
+                    comment.resolved_at ? "重新打开" : "标记解决"
+                  }</button>`
+                : ""
+            }
+            ${
+              canDelete
+                ? `<button class="danger-link" type="button" data-delete-comment="${escapeHtml(comment.id)}">删除</button>`
+                : ""
+            }
+          </div>
+        </article>`;
+    })
+    .join("");
+}
+
+async function submitCollabComment(event) {
+  event.preventDefault();
+  if (!state.collabPageId) return;
+  const input = $("#collab-comment-input");
+  const body = input.value.trim();
+  if (!body) return;
+  try {
+    await api(`/api/collab-pages/${state.collabPageId}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body }),
+    });
+    input.value = "";
+    await loadCollabComments();
+    toast("评论已发布");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function resolveCollabComment(commentId, resolved) {
+  try {
+    await api(`/api/collab-pages/${state.collabPageId}/comments/${commentId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ resolved }),
+    });
+    await loadCollabComments();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function deleteCollabComment(commentId) {
+  if (!window.confirm("确定删除这条评论吗？")) return;
+  try {
+    await api(`/api/collab-pages/${state.collabPageId}/comments/${commentId}`, {
+      method: "DELETE",
+    });
+    await loadCollabComments();
+    toast("评论已删除");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function loadCollabVersions(pageId = state.collabPageId) {
+  if (!pageId) {
+    state.collabVersions = [];
+    renderCollabVersions();
+    return;
+  }
+  const data = await api(`/api/collab-pages/${pageId}/versions`);
+  if (state.collabPageId !== pageId) return;
+  state.collabVersions = data.items || [];
+  renderCollabVersions();
+}
+
+function renderCollabVersions() {
+  const list = $("#collab-version-list");
+  if (!state.collabVersions.length) {
+    list.innerHTML =
+      '<div class="list-empty"><strong>还没有命名版本</strong>完成重要编辑后保存一个版本。</div>';
+    return;
+  }
+  list.innerHTML = state.collabVersions
+    .map(
+      (version) => `
+        <article class="collab-version">
+          <strong>${escapeHtml(version.name)}</strong>
+          <small>${escapeHtml(version.author_email)} · ${escapeHtml(
+            formatDateTime(version.created_at),
+          )}</small>
+          ${
+            state.collabCanEdit
+              ? `<button type="button" data-restore-version="${escapeHtml(version.id)}">恢复此版本</button>`
+              : ""
+          }
+        </article>`,
+    )
+    .join("");
+}
+
+async function saveCollabVersion() {
+  if (!state.collabPageId || !state.collabConnection) return;
+  const name = window.prompt(
+    "给当前版本命名，例如“讨论定稿”：",
+    `版本 ${new Date().toLocaleString("zh-CN")}`,
+  );
+  if (!name?.trim()) return;
+  try {
+    await api(`/api/collab-pages/${state.collabPageId}/versions`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: name.trim(),
+        content: state.collabConnection.text.toString(),
+      }),
+    });
+    await loadCollabVersions();
+    toast("当前版本已保存");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function restoreCollabVersion(versionId) {
+  if (!state.collabPageId || !state.collabConnection || !state.collabCanEdit) return;
+  if (!window.confirm("恢复会覆盖当前知识卡内容并同步给所有协作者，确定继续吗？")) {
+    return;
+  }
+  try {
+    const version = await api(
+      `/api/collab-pages/${state.collabPageId}/versions/${versionId}`,
+    );
+    state.collabConnection.replaceText(version.content);
+    toast(`已恢复版本：${version.name}`);
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 async function createCollabPage(event) {
@@ -506,12 +731,33 @@ function renderDocuments() {
   const totalSize = state.documents.reduce((sum, doc) => sum + doc.size_bytes, 0);
   $("#doc-count").textContent = state.documents.length;
   $("#storage-size").textContent = formatBytes(totalSize);
+  const query = state.documentQuery.trim().toLowerCase();
+  const documents = state.documents.filter((doc) => {
+    const matchesQuery =
+      !query ||
+      [doc.name, doc.category, doc.summary, ...(doc.tags || [])]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(query));
+    const matchesStatus =
+      state.documentStatus === "all" ||
+      (state.documentStatus === "processing"
+        ? ["queued", "processing"].includes(doc.status)
+        : doc.status === state.documentStatus);
+    return matchesQuery && matchesStatus;
+  });
   $("#document-list-summary").textContent = state.documents.length
-    ? `${state.documents.length} 份资料，按最新上传排序`
+    ? query || state.documentStatus !== "all"
+      ? `显示 ${documents.length} / ${state.documents.length} 份资料`
+      : `${state.documents.length} 份资料，按最新上传排序`
     : "还没有资料";
 
   if (!state.documents.length) {
     list.innerHTML = `<div class="list-empty"><strong>知识库还是空的</strong>上传第一份资料后，就可以在这里提问。</div>`;
+    return;
+  }
+  if (!documents.length) {
+    list.innerHTML =
+      '<div class="list-empty"><strong>没有匹配的资料</strong>尝试更换关键词或处理状态。</div>';
     return;
   }
   const statusText = {
@@ -521,7 +767,7 @@ function renderDocuments() {
     failed: "处理失败",
   };
   const canEdit = ["owner", "admin", "editor"].includes(state.selectedWorkspace?.role);
-  list.innerHTML = state.documents
+  list.innerHTML = documents
     .map((doc) => {
       const ext = escapeHtml((doc.ext || "").replace(".", "").toUpperCase());
       return `
@@ -886,6 +1132,7 @@ async function openMembers() {
   try {
     const data = await api(`/api/workspaces/${state.selectedWorkspace.id}/members`);
     renderMembers(data.items, data.current_role);
+    renderPendingInvitations(data.invitations || [], data.current_role);
     if (!$("#members-dialog").open) $("#members-dialog").showModal();
   } catch (err) {
     toast(err.message, true);
@@ -928,12 +1175,42 @@ function renderMembers(members, currentRole) {
     .join("");
 }
 
+function renderPendingInvitations(invitations, currentRole) {
+  const section = $("#pending-invites-section");
+  const list = $("#pending-invite-list");
+  const canManage = ["owner", "admin"].includes(currentRole);
+  section.hidden = !canManage || !invitations.length;
+  if (section.hidden) {
+    list.innerHTML = "";
+    return;
+  }
+  const roleNames = { admin: "管理员", editor: "编辑者", viewer: "只读成员" };
+  list.innerHTML = invitations
+    .map(
+      (invitation) => `
+        <div class="member-row">
+          <span class="member-avatar">@</span>
+          <div class="member-main">
+            <strong>${escapeHtml(invitation.email)}</strong>
+            <small>${escapeHtml(roleNames[invitation.role] || invitation.role)} · ${escapeHtml(
+              formatDateTime(invitation.expires_at),
+            )} 前有效</small>
+          </div>
+          <span class="status-badge">待接受</span>
+          <button class="member-remove" type="button" data-revoke-invite="${escapeHtml(
+            invitation.id,
+          )}" aria-label="撤销邀请">×</button>
+        </div>`,
+    )
+    .join("");
+}
+
 async function inviteMember(event) {
   event.preventDefault();
   const error = $("#members-error");
   error.hidden = true;
   try {
-    await api(`/api/workspaces/${state.selectedWorkspace.id}/members`, {
+    const result = await api(`/api/workspaces/${state.selectedWorkspace.id}/members`, {
       method: "POST",
       body: JSON.stringify({
         email: $("#invite-email").value.trim(),
@@ -941,7 +1218,11 @@ async function inviteMember(event) {
       }),
     });
     $("#invite-email").value = "";
-    toast("成员已加入工作区");
+    toast(
+      result.status === "invited"
+        ? "邀请已创建，对方注册后会自动加入"
+        : "成员已加入工作区",
+    );
     await openMembers();
     await loadWorkspacesAndKbs();
   } catch (err) {
@@ -1014,9 +1295,10 @@ async function saveKnowledgeBaseAccess() {
 async function openAdminCenter() {
   if (!state.selectedWorkspace || state.selectedWorkspace.is_personal) return;
   try {
-    const [overview, models, audit] = await Promise.all([
+    const [overview, models, quota, audit] = await Promise.all([
       api(`/api/workspaces/${state.selectedWorkspace.id}/admin/overview`),
       api(`/api/workspaces/${state.selectedWorkspace.id}/admin/models`),
+      api(`/api/workspaces/${state.selectedWorkspace.id}/admin/quota`),
       api(`/api/workspaces/${state.selectedWorkspace.id}/admin/audit?limit=80`),
     ]);
     $("#admin-stats").innerHTML = `
@@ -1048,6 +1330,17 @@ async function openAdminCenter() {
       : "输入 API Key";
     $("#clear-llm-key").checked = false;
     $("#clear-embedding-key").checked = false;
+    $("#quota-questions").value = quota.monthly_questions || 0;
+    $("#quota-storage-mb").value = quota.storage_bytes
+      ? Math.round(quota.storage_bytes / (1024 * 1024))
+      : 0;
+    $("#admin-quota-usage").innerHTML = `
+      <div class="model-status-item">本月提问<strong>${quota.questions_used} / ${
+        quota.monthly_questions || "不限"
+      }</strong></div>
+      <div class="model-status-item">存储占用<strong>${formatBytes(
+        quota.storage_used_bytes,
+      )} / ${quota.storage_bytes ? formatBytes(quota.storage_bytes) : "不限"}</strong></div>`;
     $("#admin-audit").innerHTML = audit.items.length
       ? audit.items
           .map(
@@ -1063,6 +1356,29 @@ async function openAdminCenter() {
     if (!$("#admin-dialog").open) $("#admin-dialog").showModal();
   } catch (error) {
     toast(error.message, true);
+  }
+}
+
+async function saveWorkspaceQuota(event) {
+  event.preventDefault();
+  if (!state.selectedWorkspace || state.selectedWorkspace.is_personal) return;
+  const button = $("#quota-form button[type='submit']");
+  button.disabled = true;
+  try {
+    const storageMb = Number($("#quota-storage-mb").value || 0);
+    await api(`/api/workspaces/${state.selectedWorkspace.id}/admin/quota`, {
+      method: "PUT",
+      body: JSON.stringify({
+        monthly_questions: Number($("#quota-questions").value || 0),
+        storage_bytes: Math.max(0, Math.round(storageMb * 1024 * 1024)),
+      }),
+    });
+    toast("团队额度已保存");
+    await openAdminCenter();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -1204,6 +1520,25 @@ function bindEvents() {
     await api("/api/auth/logout", { method: "POST" });
     showAuth();
   });
+  $("#delete-account-button").addEventListener("click", async () => {
+    const confirmation = window.prompt(
+      "注销会永久删除个人工作区、资料和问答记录。共享团队资产不会被删除。\n请输入 DELETE 确认：",
+    );
+    if (confirmation !== "DELETE") return;
+    try {
+      await api("/api/account", {
+        method: "DELETE",
+        body: JSON.stringify({ confirmation }),
+      });
+      state.user = null;
+      state.workspaces = [];
+      state.selectedWorkspace = null;
+      showAuth();
+      toast("账号与个人数据已删除");
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
   $("#new-kb-button").addEventListener("click", () => {
     $("#kb-dialog").showModal();
     $("#kb-error").hidden = true;
@@ -1225,6 +1560,14 @@ function bindEvents() {
   });
   $("#upload-trigger").addEventListener("click", () => $("#file-input").click());
   $("#file-input").addEventListener("change", (event) => uploadFiles([...event.target.files]));
+  $("#document-search").addEventListener("input", (event) => {
+    state.documentQuery = event.target.value;
+    renderDocuments();
+  });
+  $("#document-status-filter").addEventListener("change", (event) => {
+    state.documentStatus = event.target.value;
+    renderDocuments();
+  });
   const dropZone = $("#drop-zone");
   ["dragenter", "dragover"].forEach((type) => {
     dropZone.addEventListener(type, (event) => {
@@ -1284,6 +1627,7 @@ function bindEvents() {
   $("#members-button").addEventListener("click", openMembers);
   $("#admin-button").addEventListener("click", openAdminCenter);
   $("#model-config-form").addEventListener("submit", saveModelConfig);
+  $("#quota-form").addEventListener("submit", saveWorkspaceQuota);
   $("#kb-access-button").addEventListener("click", openKnowledgeBaseAccess);
   $("#save-kb-access").addEventListener("click", saveKnowledgeBaseAccess);
   $("#new-conversation-button").addEventListener("click", resetChatView);
@@ -1302,6 +1646,27 @@ function bindEvents() {
   $("#collab-page-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-collab-page]");
     if (button) connectCollabPage(button.dataset.collabPage);
+  });
+  $$("[data-collab-panel]").forEach((button) => {
+    button.addEventListener("click", () => switchCollabPanel(button.dataset.collabPanel));
+  });
+  $("#collab-comment-form").addEventListener("submit", submitCollabComment);
+  $("#collab-comment-list").addEventListener("click", (event) => {
+    const resolveButton = event.target.closest("[data-resolve-comment]");
+    if (resolveButton) {
+      const comment = state.collabComments.find(
+        (item) => item.id === resolveButton.dataset.resolveComment,
+      );
+      resolveCollabComment(comment.id, !comment.resolved_at);
+      return;
+    }
+    const deleteButton = event.target.closest("[data-delete-comment]");
+    if (deleteButton) deleteCollabComment(deleteButton.dataset.deleteComment);
+  });
+  $("#save-collab-version").addEventListener("click", saveCollabVersion);
+  $("#collab-version-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-restore-version]");
+    if (button) restoreCollabVersion(button.dataset.restoreVersion);
   });
   $("#invite-form").addEventListener("submit", inviteMember);
   $("#member-list").addEventListener("change", async (event) => {
@@ -1333,6 +1698,20 @@ function bindEvents() {
       toast("成员已移除");
       await openMembers();
       await loadWorkspacesAndKbs();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+  $("#pending-invite-list").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-revoke-invite]");
+    if (!button || !window.confirm("确定撤销这条团队邀请吗？")) return;
+    try {
+      await api(
+        `/api/workspaces/${state.selectedWorkspace.id}/invitations/${button.dataset.revokeInvite}`,
+        { method: "DELETE" },
+      );
+      toast("邀请已撤销");
+      await openMembers();
     } catch (error) {
       toast(error.message, true);
     }

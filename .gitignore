@@ -1,4 +1,5 @@
 .env
+.env.public
 .venv/
 __pycache__/
 *.py[cod]
@@ -14,6 +15,9 @@ node_modules/
 tools/unrarw64.exe
 tools/unrar/
 tools/ocr-test.png
+tools/caddy.exe
+tools/cloudflared.exe
+.public-run/
 desktop/release/
 desktop/.package-app/
 

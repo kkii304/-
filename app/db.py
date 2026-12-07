@@ -46,6 +46,23 @@ CREATE TABLE IF NOT EXISTS workspace_members (
 );
 CREATE INDEX IF NOT EXISTS idx_members_user ON workspace_members(user_id);
 
+CREATE TABLE IF NOT EXISTS workspace_invitations (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('admin', 'editor', 'viewer')),
+    invited_by TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    accepted_at TEXT,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_invitations_workspace
+    ON workspace_invitations(workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_workspace_invitations_email
+    ON workspace_invitations(email, accepted_at);
+
 CREATE TABLE IF NOT EXISTS knowledge_bases (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -224,6 +241,40 @@ CREATE TABLE IF NOT EXISTS collab_pages (
 );
 CREATE INDEX IF NOT EXISTS idx_collab_pages_kb ON collab_pages(kb_id, updated_at);
 
+CREATE TABLE IF NOT EXISTS collab_updates (
+    id TEXT PRIMARY KEY,
+    page_id TEXT NOT NULL REFERENCES collab_pages(id) ON DELETE CASCADE,
+    user_id TEXT,
+    update_data TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_collab_updates_page
+    ON collab_updates(page_id, created_at);
+
+CREATE TABLE IF NOT EXISTS collab_comments (
+    id TEXT PRIMARY KEY,
+    page_id TEXT NOT NULL REFERENCES collab_pages(id) ON DELETE CASCADE,
+    user_id TEXT,
+    author_email TEXT NOT NULL,
+    body TEXT NOT NULL,
+    resolved_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_collab_comments_page
+    ON collab_comments(page_id, created_at);
+
+CREATE TABLE IF NOT EXISTS collab_versions (
+    id TEXT PRIMARY KEY,
+    page_id TEXT NOT NULL REFERENCES collab_pages(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_by TEXT,
+    author_email TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_collab_versions_page
+    ON collab_versions(page_id, created_at);
+
 CREATE TABLE IF NOT EXISTS workspace_model_configs (
     workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
     llm_base_url TEXT NOT NULL DEFAULT '',
@@ -235,6 +286,13 @@ CREATE TABLE IF NOT EXISTS workspace_model_configs (
     updated_by TEXT REFERENCES users(id),
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS workspace_quotas (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    monthly_questions INTEGER NOT NULL DEFAULT 0,
+    storage_bytes INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -244,6 +302,10 @@ def now_iso() -> str:
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+class AccountDeletionBlocked(Exception):
+    pass
 
 
 def translate_postgres_sql(sql: str) -> str:
@@ -323,6 +385,14 @@ class Database:
                 self._migrate_audit_events(conn)
                 self._migrate_users(conn)
             conn.commit()
+
+    def ping(self) -> bool:
+        try:
+            with self.connect() as conn:
+                row = conn.execute("SELECT 1 AS value").fetchone()
+            return bool(row and row["value"] == 1)
+        except Exception:
+            return False
 
     @staticmethod
     def _migrate_documents(conn: sqlite3.Connection) -> None:
@@ -664,6 +734,145 @@ class Database:
                 (workspace_id, user_id, role, now_iso()),
             )
             conn.commit()
+
+    def create_workspace_invitation(
+        self,
+        *,
+        workspace_id: str,
+        email: str,
+        role: str,
+        invited_by: str,
+        token_hash: str,
+        expires_at: str,
+    ) -> dict[str, Any]:
+        invitation_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE workspace_invitations SET revoked_at = ? "
+                "WHERE workspace_id = ? AND email = ? "
+                "AND accepted_at IS NULL AND revoked_at IS NULL",
+                (timestamp, workspace_id, email),
+            )
+            conn.execute(
+                "INSERT INTO workspace_invitations("
+                "id, workspace_id, email, role, invited_by, token_hash, "
+                "expires_at, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    invitation_id,
+                    workspace_id,
+                    email,
+                    role,
+                    invited_by,
+                    token_hash,
+                    expires_at,
+                    timestamp,
+                ),
+            )
+            conn.commit()
+        return self.get_workspace_invitation(invitation_id) or {}
+
+    def get_workspace_invitation(self, invitation_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT i.*, w.name AS workspace_name "
+                "FROM workspace_invitations i "
+                "JOIN workspaces w ON w.id = i.workspace_id "
+                "WHERE i.id = ?",
+                (invitation_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_workspace_invitations(self, workspace_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, workspace_id, email, role, invited_by, expires_at, "
+                "created_at FROM workspace_invitations "
+                "WHERE workspace_id = ? AND accepted_at IS NULL "
+                "AND revoked_at IS NULL AND expires_at > ? "
+                "ORDER BY created_at DESC",
+                (workspace_id, now_iso()),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_workspace_invitation(
+        self,
+        workspace_id: str,
+        invitation_id: str,
+    ) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE workspace_invitations SET revoked_at = ? "
+                "WHERE id = ? AND workspace_id = ? AND accepted_at IS NULL",
+                (now_iso(), invitation_id, workspace_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def accept_workspace_invitation(
+        self,
+        *,
+        token_hash: str,
+        user_id: str,
+        email: str,
+    ) -> str | None:
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM workspace_invitations "
+                "WHERE token_hash = ? AND email = ? "
+                "AND revoked_at IS NULL",
+                (token_hash, email),
+            ).fetchone()
+            if not row or row["expires_at"] <= timestamp:
+                return None
+            if row["accepted_at"]:
+                membership = conn.execute(
+                    "SELECT 1 FROM workspace_members "
+                    "WHERE workspace_id = ? AND user_id = ?",
+                    (row["workspace_id"], user_id),
+                ).fetchone()
+                return row["workspace_id"] if membership else None
+            conn.execute(
+                "INSERT INTO workspace_members(workspace_id, user_id, role, created_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role",
+                (row["workspace_id"], user_id, row["role"], timestamp),
+            )
+            conn.execute(
+                "UPDATE workspace_invitations SET accepted_at = ? WHERE id = ?",
+                (timestamp, row["id"]),
+            )
+            conn.commit()
+            return row["workspace_id"]
+
+    def accept_pending_invitations(self, *, user_id: str, email: str) -> list[str]:
+        timestamp = now_iso()
+        workspace_ids = []
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT * FROM workspace_invitations "
+                "WHERE email = ? AND accepted_at IS NULL AND revoked_at IS NULL "
+                "AND expires_at > ?",
+                (email, timestamp),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "INSERT INTO workspace_members(workspace_id, user_id, role, created_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role",
+                    (row["workspace_id"], user_id, row["role"], timestamp),
+                )
+                conn.execute(
+                    "UPDATE workspace_invitations SET accepted_at = ? WHERE id = ?",
+                    (timestamp, row["id"]),
+                )
+                workspace_ids.append(row["workspace_id"])
+            conn.commit()
+        return workspace_ids
 
     def update_workspace_member_role(self, workspace_id: str, user_id: str, role: str) -> bool:
         with self.connect() as conn:
@@ -1300,6 +1509,155 @@ class Database:
             )
             conn.commit()
 
+    def add_collab_update(
+        self,
+        *,
+        page_id: str,
+        user_id: str,
+        update_data: str,
+    ) -> dict[str, Any]:
+        update_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO collab_updates(id, page_id, user_id, update_data, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (update_id, page_id, user_id, update_data, timestamp),
+            )
+            conn.execute(
+                "UPDATE collab_pages SET updated_at = ? WHERE id = ?",
+                (timestamp, page_id),
+            )
+            conn.commit()
+        return {
+            "id": update_id,
+            "page_id": page_id,
+            "created_at": timestamp,
+        }
+
+    def list_collab_updates(self, page_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, user_id, update_data, created_at "
+                "FROM collab_updates WHERE page_id = ? ORDER BY created_at, id",
+                (page_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_collab_comment(
+        self,
+        *,
+        page_id: str,
+        user_id: str,
+        author_email: str,
+        body: str,
+    ) -> dict[str, Any]:
+        comment_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO collab_comments("
+                "id, page_id, user_id, author_email, body, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?)",
+                (comment_id, page_id, user_id, author_email, body, timestamp),
+            )
+            conn.commit()
+        return self.get_collab_comment(comment_id) or {}
+
+    def get_collab_comment(self, comment_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM collab_comments WHERE id = ?",
+                (comment_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_collab_comments(self, page_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM collab_comments WHERE page_id = ? "
+                "ORDER BY CASE WHEN resolved_at IS NULL THEN 0 ELSE 1 END, created_at",
+                (page_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_collab_comment_resolved(
+        self,
+        comment_id: str,
+        resolved: bool,
+    ) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "UPDATE collab_comments SET resolved_at = ? WHERE id = ?",
+                (now_iso() if resolved else None, comment_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def delete_collab_comment(self, comment_id: str) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM collab_comments WHERE id = ?",
+                (comment_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def create_collab_version(
+        self,
+        *,
+        page_id: str,
+        name: str,
+        content: str,
+        user_id: str,
+        author_email: str,
+    ) -> dict[str, Any]:
+        version_id = new_id()
+        timestamp = now_iso()
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO collab_versions("
+                "id, page_id, name, content, created_by, author_email, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    version_id,
+                    page_id,
+                    name,
+                    content,
+                    user_id,
+                    author_email,
+                    timestamp,
+                ),
+            )
+            conn.commit()
+        return self.get_collab_version(version_id) or {}
+
+    def get_collab_version(self, version_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM collab_versions WHERE id = ?",
+                (version_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_collab_versions(
+        self,
+        page_id: str,
+        *,
+        include_content: bool = False,
+    ) -> list[dict[str, Any]]:
+        columns = "*" if include_content else (
+            "id, page_id, name, created_by, author_email, created_at, "
+            "LENGTH(content) AS content_length"
+        )
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT {columns} FROM collab_versions "
+                "WHERE page_id = ? ORDER BY created_at DESC",
+                (page_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def get_workspace_model_config(self, workspace_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
@@ -1414,6 +1772,94 @@ class Database:
             conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
             conn.commit()
 
+    def delete_account(self, user_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            user = conn.execute(
+                "SELECT id, phone FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if not user:
+                raise ValueError("用户不存在")
+            workspaces = conn.execute(
+                "SELECT id, is_personal FROM workspaces WHERE owner_id = ?",
+                (user_id,),
+            ).fetchall()
+            if any(not bool(row["is_personal"]) for row in workspaces):
+                raise AccountDeletionBlocked(
+                    "你仍是共享团队的所有者，请先转移或移除团队资产后再注销账号"
+                )
+            workspace_ids = [row["id"] for row in workspaces]
+            storage_paths: list[str] = []
+            page_ids: list[str] = []
+            if workspace_ids:
+                placeholders = ",".join("?" for _ in workspace_ids)
+                storage_paths = [
+                    row["storage_path"]
+                    for row in conn.execute(
+                        "SELECT d.storage_path FROM documents d "
+                        "JOIN knowledge_bases kb ON kb.id = d.kb_id "
+                        f"WHERE kb.workspace_id IN ({placeholders})",
+                        workspace_ids,
+                    ).fetchall()
+                ]
+                page_ids = [
+                    row["id"]
+                    for row in conn.execute(
+                        "SELECT p.id FROM collab_pages p "
+                        "JOIN knowledge_bases kb ON kb.id = p.kb_id "
+                        f"WHERE kb.workspace_id IN ({placeholders})",
+                        workspace_ids,
+                    ).fetchall()
+                ]
+
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE knowledge_bases SET created_by = ("
+                "SELECT w.owner_id FROM workspaces w "
+                "WHERE w.id = knowledge_bases.workspace_id"
+                ") WHERE created_by = ?",
+                (user_id,),
+            )
+            conn.execute(
+                "UPDATE documents SET created_by = ("
+                "SELECT w.owner_id FROM workspaces w "
+                "JOIN knowledge_bases kb ON kb.workspace_id = w.id "
+                "WHERE kb.id = documents.kb_id"
+                ") WHERE created_by = ?",
+                (user_id,),
+            )
+            conn.execute(
+                "UPDATE collab_pages SET created_by = ("
+                "SELECT w.owner_id FROM workspaces w "
+                "JOIN knowledge_bases kb ON kb.workspace_id = w.id "
+                "WHERE kb.id = collab_pages.kb_id"
+                ") WHERE created_by = ?",
+                (user_id,),
+            )
+            conn.execute(
+                "UPDATE workspace_model_configs SET updated_by = NULL WHERE updated_by = ?",
+                (user_id,),
+            )
+            conn.execute("DELETE FROM audit_events WHERE user_id = ?", (user_id,))
+            if user["phone"]:
+                conn.execute(
+                    "DELETE FROM phone_codes WHERE phone = ?",
+                    (user["phone"],),
+                )
+            if workspace_ids:
+                placeholders = ",".join("?" for _ in workspace_ids)
+                conn.execute(
+                    f"DELETE FROM workspaces WHERE id IN ({placeholders})",
+                    workspace_ids,
+                )
+            conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            conn.commit()
+        return {
+            "storage_paths": storage_paths,
+            "page_ids": page_ids,
+            "workspace_ids": workspace_ids,
+        }
+
     def list_chunks_for_kb(self, kb_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -1511,6 +1957,74 @@ class Database:
             "failed_jobs": failed_jobs,
             "questions": questions,
         }
+
+    def get_workspace_quota(self, workspace_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM workspace_quotas WHERE workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()
+        return dict(row) if row else {
+            "workspace_id": workspace_id,
+            "monthly_questions": 0,
+            "storage_bytes": 0,
+            "updated_at": None,
+        }
+
+    def save_workspace_quota(
+        self,
+        *,
+        workspace_id: str,
+        monthly_questions: int,
+        storage_bytes: int,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO workspace_quotas("
+                "workspace_id, monthly_questions, storage_bytes, updated_at"
+                ") VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(workspace_id) DO UPDATE SET "
+                "monthly_questions = excluded.monthly_questions, "
+                "storage_bytes = excluded.storage_bytes, "
+                "updated_at = excluded.updated_at",
+                (workspace_id, monthly_questions, storage_bytes, now_iso()),
+            )
+            conn.commit()
+
+    def get_workspace_monthly_question_count(self, workspace_id: str) -> int:
+        month_start = datetime.now(UTC).replace(
+            day=1,
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        ).isoformat()
+        with self.connect() as conn:
+            streamed = conn.execute(
+                "SELECT COUNT(*) AS value FROM messages m "
+                "JOIN conversations c ON c.id = m.conversation_id "
+                "JOIN knowledge_bases kb ON kb.id = c.kb_id "
+                "WHERE kb.workspace_id = ? AND m.role = 'user' "
+                "AND m.created_at >= ?",
+                (workspace_id, month_start),
+            ).fetchone()["value"]
+            direct = conn.execute(
+                "SELECT COUNT(*) AS value FROM audit_events "
+                "WHERE workspace_id = ? AND action = 'qa.ask' "
+                "AND created_at >= ?",
+                (workspace_id, month_start),
+            ).fetchone()["value"]
+        return int(streamed) + int(direct)
+
+    def get_workspace_storage_bytes(self, workspace_id: str) -> int:
+        with self.connect() as conn:
+            return conn.execute(
+                "SELECT COALESCE(SUM(d.size_bytes), 0) AS value "
+                "FROM documents d "
+                "JOIN knowledge_bases kb ON kb.id = d.kb_id "
+                "WHERE kb.workspace_id = ?",
+                (workspace_id,),
+            ).fetchone()["value"]
 
     def list_workspace_audit_events(
         self,

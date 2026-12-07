@@ -44,6 +44,7 @@ def settings(tmp_path: Path) -> Settings:
         collab_enabled=False,
         collab_port=8090,
         collab_ws_url="",
+        collab_transport="websocket",
         collab_secret="test-secret",
         app_public_url="http://testserver",
         require_email_verification=False,
@@ -56,6 +57,7 @@ def settings(tmp_path: Path) -> Settings:
         sms_webhook_url="",
         sms_api_key="",
         phone_code_ttl_seconds=300,
+        trusted_proxy_headers=False,
     )
 
 

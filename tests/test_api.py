@@ -17,7 +17,8 @@ from pypdf import PdfWriter
 from pptx import Presentation
 from fastapi.testclient import TestClient as ApiClient
 
-from app.main import create_app
+from app.config import Settings
+from app.main import create_app, resolve_client_ip
 from app.model_config import effective_settings
 
 
@@ -56,11 +57,32 @@ def test_health_and_public_config(client: TestClient):
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
+    assert health.json()["checks"] == {"database": "ok", "worker": "ok"}
 
     config = client.get("/api/config")
     assert config.status_code == 200
     assert config.json()["llm_configured"] is False
     assert ".pdf" in config.json()["supported_extensions"]
+
+
+def test_trusted_proxy_client_ip(settings: Settings):
+    from starlette.requests import Request
+
+    trusted = replace(settings, trusted_proxy_headers=True)
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/auth/login",
+            "headers": [
+                (b"cf-connecting-ip", b"203.0.113.7"),
+                (b"x-forwarded-for", b"198.51.100.2"),
+            ],
+            "client": ("127.0.0.1", 12345),
+        }
+    )
+    assert resolve_client_ip(request, trusted) == "203.0.113.7"
+    assert resolve_client_ip(request, settings) == "127.0.0.1"
 
 
 def test_register_login_and_logout(client: TestClient):
@@ -90,6 +112,43 @@ def test_register_login_and_logout(client: TestClient):
         json={"email": "user@example.com", "password": "password123"},
     )
     assert login.status_code == 200
+
+
+def test_delete_account_removes_personal_data(client: TestClient):
+    client.post(
+        "/api/auth/register",
+        json={"email": "delete-me@example.com", "password": "password123"},
+    )
+    denied = client.request(
+        "DELETE",
+        "/api/account",
+        json={"confirmation": "delete"},
+    )
+    assert denied.status_code == 422
+
+    deleted = client.request(
+        "DELETE",
+        "/api/account",
+        json={"confirmation": "DELETE"},
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["ok"] is True
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_delete_account_is_blocked_for_shared_team_owner(client: TestClient):
+    client.post(
+        "/api/auth/register",
+        json={"email": "team-owner-delete@example.com", "password": "password123"},
+    )
+    client.post("/api/workspaces", json={"name": "需要保留的团队"})
+    deleted = client.request(
+        "DELETE",
+        "/api/account",
+        json={"confirmation": "DELETE"},
+    )
+    assert deleted.status_code == 409
+    assert "共享团队" in deleted.json()["detail"]
 
 
 def test_register_creates_personal_workspace_and_default_kb(registered_client: TestClient):
@@ -226,8 +285,69 @@ def test_collab_page_token_for_editor_and_viewer(
         assert owner_token.status_code == 200
         assert owner_token.json()["can_edit"] is True
         assert owner_token.json()["ws_url"].startswith("ws://")
+        assert owner_token.json()["transport"] == "websocket"
         assert viewer_token.status_code == 200
         assert viewer_token.json()["can_edit"] is False
+        update = owner.post(
+            f"/api/collab-pages/{page.json()['id']}/http-updates",
+            json={"update": "AQID"},
+        )
+        assert update.status_code == 201
+        viewer_denied = member.post(
+            f"/api/collab-pages/{page.json()['id']}/http-updates",
+            json={"update": "BAUG"},
+        )
+        assert viewer_denied.status_code == 403
+        state = member.get(f"/api/collab-pages/{page.json()['id']}/http-state")
+        assert state.status_code == 200
+        assert state.json()["can_edit"] is False
+        assert state.json()["items"][0]["update_data"] == "AQID"
+
+        comment = member.post(
+            f"/api/collab-pages/{page.json()['id']}/comments",
+            json={"body": "请补充数据来源"},
+        )
+        assert comment.status_code == 201
+        owner_comments = owner.get(
+            f"/api/collab-pages/{page.json()['id']}/comments"
+        )
+        assert owner_comments.status_code == 200
+        assert owner_comments.json()["items"][0]["body"] == "请补充数据来源"
+        viewer_resolve = member.patch(
+            f"/api/collab-pages/{page.json()['id']}/comments/{comment.json()['id']}",
+            json={"resolved": True},
+        )
+        assert viewer_resolve.status_code == 403
+        resolved = owner.patch(
+            f"/api/collab-pages/{page.json()['id']}/comments/{comment.json()['id']}",
+            json={"resolved": True},
+        )
+        assert resolved.status_code == 200
+        assert owner.get(
+            f"/api/collab-pages/{page.json()['id']}/comments"
+        ).json()["items"][0]["resolved_at"]
+
+        version = owner.post(
+            f"/api/collab-pages/{page.json()['id']}/versions",
+            json={"name": "评审后定稿", "content": "知识卡最终内容"},
+        )
+        assert version.status_code == 201
+        versions = member.get(
+            f"/api/collab-pages/{page.json()['id']}/versions"
+        )
+        assert versions.status_code == 200
+        assert versions.json()["items"][0]["name"] == "评审后定稿"
+        assert "content" not in versions.json()["items"][0]
+        version_detail = member.get(
+            f"/api/collab-pages/{page.json()['id']}/versions/{version.json()['id']}"
+        )
+        assert version_detail.status_code == 200
+        assert version_detail.json()["content"] == "知识卡最终内容"
+        viewer_version = member.post(
+            f"/api/collab-pages/{page.json()['id']}/versions",
+            json={"name": "无权限版本", "content": "不允许"},
+        )
+        assert viewer_version.status_code == 403
 
 
 def test_workspace_model_config_is_encrypted_and_effective(settings):
@@ -262,6 +382,53 @@ def test_workspace_model_config_is_encrypted_and_effective(settings):
         effective = effective_settings(app.state.db, settings, workspace["id"])
         assert effective.llm_api_key == "super-secret-key"
         assert effective.embedding_model == "test-embedding"
+
+
+def test_workspace_question_and_storage_quotas(settings):
+    app = create_app(settings)
+    with ApiClient(app) as client:
+        client.post(
+            "/api/auth/register",
+            json={"email": "quota-owner@example.com", "password": "password123"},
+        )
+        workspace = client.post(
+            "/api/workspaces",
+            json={"name": "额度团队"},
+        ).json()
+        quota = client.put(
+            f"/api/workspaces/{workspace['id']}/admin/quota",
+            json={"monthly_questions": 1, "storage_bytes": 5},
+        )
+        assert quota.status_code == 200
+        assert quota.json()["monthly_questions"] == 1
+
+        first_upload = client.post(
+            f"/api/knowledge-bases/{workspace['default_kb_id']}/documents",
+            files={"file": ("first.txt", b"1234", "text/plain")},
+        )
+        assert first_upload.status_code == 202
+        wait_document(client, workspace["default_kb_id"], first_upload.json()["id"])
+        second_upload = client.post(
+            f"/api/knowledge-bases/{workspace['default_kb_id']}/documents",
+            files={"file": ("second.txt", b"56", "text/plain")},
+        )
+        assert second_upload.status_code == 413
+
+        first_question = client.post(
+            f"/api/knowledge-bases/{workspace['default_kb_id']}/ask",
+            json={"question": "第一问", "top_k": 3},
+        )
+        assert first_question.status_code == 200
+        second_question = client.post(
+            f"/api/knowledge-bases/{workspace['default_kb_id']}/ask",
+            json={"question": "第二问", "top_k": 3},
+        )
+        assert second_question.status_code == 429
+        status = client.get(
+            f"/api/workspaces/{workspace['id']}/admin/quota"
+        ).json()
+        assert status["questions_used"] == 1
+        assert status["storage_used_bytes"] == 4
 
 
 def test_email_verification_and_password_reset(settings):
@@ -953,4 +1120,64 @@ def test_personal_workspace_cannot_invite_members(registered_client: TestClient)
     workspace = registered_client.get("/api/workspaces").json()["items"][0]
     response = registered_client.get(f"/api/workspaces/{workspace['id']}/members")
     assert response.status_code == 409
+
+
+def test_unregistered_invitation_auto_accepts_after_registration(settings):
+    app = create_app(settings)
+    with ApiClient(app) as owner:
+        invited = ApiClient(app)
+        owner.post(
+            "/api/auth/register",
+            json={"email": "invite-owner@example.com", "password": "password123"},
+        )
+        workspace = owner.post(
+            "/api/workspaces",
+            json={"name": "待邀请团队"},
+        ).json()
+        result = owner.post(
+            f"/api/workspaces/{workspace['id']}/members",
+            json={"email": "future-member@example.com", "role": "editor"},
+        )
+        assert result.status_code == 200
+        assert result.json()["status"] == "invited"
+        invitation_token = parse_qs(
+            urlparse(result.json()["invitation_url"]).query
+        )["token"][0]
+        pending = owner.get(
+            f"/api/workspaces/{workspace['id']}/members"
+        ).json()["invitations"]
+        assert pending[0]["email"] == "future-member@example.com"
+
+        registered = invited.post(
+            "/api/auth/register",
+            json={"email": "future-member@example.com", "password": "password123"},
+        )
+        assert registered.status_code == 201
+        invited_workspaces = invited.get("/api/workspaces").json()["items"]
+        invited_workspace = next(
+            item for item in invited_workspaces if item["id"] == workspace["id"]
+        )
+        assert invited_workspace["role"] == "editor"
+        assert owner.get(
+            f"/api/workspaces/{workspace['id']}/members"
+        ).json()["invitations"] == []
+        accepted_again = invited.post(
+            "/api/invitations/accept",
+            json={"token": invitation_token},
+        )
+        assert accepted_again.status_code == 200
+        assert accepted_again.json()["workspace_id"] == workspace["id"]
+
+        second = owner.post(
+            f"/api/workspaces/{workspace['id']}/members",
+            json={"email": "revoke-me@example.com", "role": "viewer"},
+        )
+        assert second.status_code == 200
+        invitations = owner.get(
+            f"/api/workspaces/{workspace['id']}/members"
+        ).json()["invitations"]
+        revoked = owner.delete(
+            f"/api/workspaces/{workspace['id']}/invitations/{invitations[0]['id']}"
+        )
+        assert revoked.status_code == 200
 
