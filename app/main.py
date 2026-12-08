@@ -158,6 +158,7 @@ class CollabUpdateRequest(BaseModel):
 
 class CollabCommentCreate(BaseModel):
     body: str = Field(min_length=1, max_length=2_000)
+    parent_id: str | None = None
 
 
 class CollabCommentResolve(BaseModel):
@@ -173,6 +174,11 @@ class CollabKnowledgeAttach(BaseModel):
     source_kb_id: str
     source_type: str = Field(pattern="^(document|topic)$")
     source_id: str
+
+
+class NoteFromMessageCreate(BaseModel):
+    message_id: str
+    title: str = Field(min_length=1, max_length=120)
 
 
 class ModelConfigUpdate(BaseModel):
@@ -356,7 +362,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title=active_settings.app_name,
-        version="0.7.0",
+        version="0.8.0",
         description="单人可运行的私有 RAG 知识库 MVP",
         docs_url="/api/docs" if active_settings.app_env != "production" else None,
         redoc_url=None,
@@ -467,7 +473,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         payload = {
             "status": "ok" if database_ready and worker_ready else "degraded",
             "app": active_settings.app_name,
-            "version": "0.7.0",
+            "version": "0.8.0",
             "checks": {
                 "database": "ok" if database_ready else "failed",
                 "worker": "ok" if worker_ready else "failed",
@@ -1033,39 +1039,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/workspaces/{workspace_id}/admin/models")
     def workspace_admin_models(workspace_id: str, user: CurrentUser):
         require_workspace_model_access(workspace_id, user)
-        config = database.get_workspace_model_config(workspace_id) or {}
+        model_settings = effective_settings(
+            database,
+            active_settings,
+            workspace_id,
+        )
         return {
-            "llm_configured": bool(
-                (config.get("llm_model") or active_settings.llm_model)
-                and (
-                    config.get("llm_api_key_encrypted")
-                    or active_settings.llm_api_key
-                )
-            ),
-            "llm_base_url": config.get("llm_base_url") or active_settings.llm_base_url,
-            "llm_model": config.get("llm_model") or active_settings.llm_model or None,
-            "has_llm_api_key": bool(
-                config.get("llm_api_key_encrypted") or active_settings.llm_api_key
-            ),
-            "embedding_configured": bool(
-                (config.get("embedding_model") or active_settings.embedding_model)
-                and (
-                    config.get("embedding_api_key_encrypted")
-                    or active_settings.embedding_api_key
-                )
-            ),
-            "embedding_base_url": (
-                config.get("embedding_base_url") or active_settings.embedding_base_url
-            ),
-            "embedding_model": (
-                config.get("embedding_model")
-                or active_settings.embedding_model
-                or "本地哈希向量"
-            ),
-            "has_embedding_api_key": bool(
-                config.get("embedding_api_key_encrypted")
-                or active_settings.embedding_api_key
-            ),
+            "llm_configured": llm_configured(model_settings),
+            "llm_base_url": model_settings.llm_base_url,
+            "llm_model": model_settings.llm_model or None,
+            "has_llm_api_key": bool(model_settings.llm_api_key),
+            "embedding_configured": embedding_configured(model_settings),
+            "embedding_base_url": model_settings.embedding_base_url,
+            "embedding_model": model_settings.embedding_model or "本地哈希向量",
+            "has_embedding_api_key": bool(model_settings.embedding_api_key),
             "ocr_enabled": ocr_available(active_settings),
         }
 
@@ -1538,6 +1525,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "items": database.list_conversations(kb_id=kb_id, user_id=user["id"])
         }
 
+    @app.get("/api/conversations/recent")
+    def list_recent_conversations(user: CurrentUser):
+        return {"items": database.list_recent_conversations(user["id"])}
+
+    @app.get("/api/notes")
+    def list_notes(user: CurrentUser):
+        return {"items": database.list_notes(user["id"])}
+
+    @app.post("/api/notes/from-message", status_code=201)
+    def create_note_from_message(
+        payload: NoteFromMessageCreate,
+        user: CurrentUser,
+    ):
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(status_code=422, detail="笔记标题不能为空")
+        note = database.create_note_from_message(
+            user_id=user["id"],
+            message_id=payload.message_id,
+            title=title,
+        )
+        if not note:
+            raise HTTPException(status_code=404, detail="回答不存在或无权访问")
+        return note
+
+    @app.delete("/api/notes/{note_id}")
+    def delete_note(note_id: str, user: CurrentUser):
+        if not database.delete_note(note_id, user["id"]):
+            raise HTTPException(status_code=404, detail="笔记不存在")
+        return {"ok": True}
+
     @app.get("/api/conversations/{conversation_id}")
     def get_conversation(conversation_id: str, user: CurrentUser):
         conversation = database.get_conversation(conversation_id, user["id"])
@@ -1666,6 +1684,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not page:
             raise HTTPException(status_code=404, detail="知识卡不存在")
         require_kb(page["kb_id"], user["id"])
+        parent_id = payload.parent_id
+        if parent_id:
+            parent = database.get_collab_comment(parent_id)
+            if (
+                not parent
+                or parent["page_id"] != page_id
+                or parent.get("parent_id")
+            ):
+                raise HTTPException(status_code=422, detail="回复目标无效")
         body = payload.body.strip()
         if not body:
             raise HTTPException(status_code=422, detail="评论内容不能为空")
@@ -1674,6 +1701,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user_id=user["id"],
             author_email=user["email"],
             body=body,
+            parent_id=parent_id,
         )
         database.add_audit_event(
             user_id=user["id"],

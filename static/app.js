@@ -10,6 +10,9 @@ const state = {
   documentStatus: "all",
   topics: [],
   conversations: [],
+  notes: [],
+  noteSourceMessageId: null,
+  mainView: "knowledge",
   conversationId: null,
   collabPages: [],
   collabConnection: null,
@@ -19,7 +22,8 @@ const state = {
   collabVersions: [],
   collabKnowledge: [],
   collabKnowledgeTimer: null,
-  collabSidePanel: "comments",
+  collabSidePanel: "knowledge",
+  replyToCommentId: null,
   config: null,
   activeView: "knowledge",
   asking: false,
@@ -72,6 +76,45 @@ function formatDate(value) {
     month: "2-digit",
     day: "2-digit",
   }).format(new Date(value));
+}
+
+function formatAnswerHtml(text) {
+  const lines = String(text || "").replaceAll("\r\n", "\n").split("\n");
+  const output = [];
+  let paragraph = [];
+  const flush = () => {
+    if (!paragraph.length) return;
+    output.push(`<p>${paragraph.join("<br>")}</p>`);
+    paragraph = [];
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flush();
+      continue;
+    }
+    const escaped = escapeHtml(line);
+    if (/^[一二三四五六七八九十]+、/.test(line)) {
+      flush();
+      output.push(`<h3>${escaped}</h3>`);
+      continue;
+    }
+    if (/^\d+\.\s*/.test(line)) {
+      flush();
+      output.push(`<h4>${escaped}</h4>`);
+      continue;
+    }
+    if (/^（\d+）/.test(line)) {
+      flush();
+      output.push(`<p class="answer-subpoint">${escaped}</p>`);
+      continue;
+    }
+    paragraph.push(
+      escaped.replace(/^([^：:]{1,20}[：:])/, "<strong>$1</strong>"),
+    );
+  }
+  flush();
+  return output.join("") || "<p>暂无回答内容。</p>";
 }
 
 function formatDateTime(value) {
@@ -128,8 +171,8 @@ function showApp() {
   $("#user-avatar").textContent = displayIdentity.slice(0, 1).toUpperCase();
   const llm = state.config?.llm_configured;
   $("#llm-status").innerHTML = llm
-    ? "<b>模型已连接</b><br>回答将基于检索证据生成"
-    : "<b>本地检索模式</b><br>可在 .env 中配置大模型";
+    ? "<b>正在检查工作区模型</b>"
+    : "<b>尚未配置模型</b><br>点击下方模型与检索配置";
 }
 
 function switchAuthTab(tab) {
@@ -209,6 +252,7 @@ async function loadWorkspacesAndKbs() {
   }
   renderWorkspaceSwitcher();
   renderSidebar();
+  await refreshWorkspaceModelStatus();
   if (state.selectedKb) {
     $("#empty-state").hidden = true;
     $("#kb-workspace").hidden = false;
@@ -216,6 +260,41 @@ async function loadWorkspacesAndKbs() {
   } else {
     $("#empty-state").hidden = false;
     $("#kb-workspace").hidden = true;
+  }
+}
+
+async function refreshWorkspaceModelStatus() {
+  const workspace = state.selectedWorkspace;
+  const banner = $("#model-config-banner");
+  const settingsButton = $("#model-settings-button");
+  if (!workspace) {
+    banner.hidden = true;
+    settingsButton.hidden = true;
+    return;
+  }
+  const canConfigure = ["owner", "admin"].includes(workspace.role);
+  settingsButton.hidden = !canConfigure;
+  settingsButton.classList.remove("needs-setup");
+  if (!canConfigure) {
+    banner.hidden = true;
+    $("#llm-status").innerHTML =
+      "<b>团队模型由管理员配置</b><br>当前知识库使用团队统一模型设置";
+    return;
+  }
+  try {
+    const models = await api(`/api/workspaces/${workspace.id}/admin/models`);
+    const configured = Boolean(models.llm_configured);
+    $("#llm-status").innerHTML = configured
+      ? `<b>模型已配置</b><br>${escapeHtml(
+          models.llm_model || "OpenAI-compatible",
+        )}`
+      : "<b>尚未配置模型</b><br>当前仅使用本地检索摘录";
+    $("#answer-mode").textContent = configured ? "模型补充回答" : "本地检索";
+    settingsButton.classList.toggle("needs-setup", !configured);
+    banner.hidden = configured;
+  } catch {
+    $("#llm-status").innerHTML = "<b>模型状态读取失败</b>";
+    banner.hidden = false;
   }
 }
 
@@ -274,12 +353,13 @@ async function selectKnowledgeBase(kbId, rerender = true) {
   state.selectedKb = kb;
   if (rerender) renderSidebar();
   document.body.classList.remove("sidebar-open");
+  state.mainView = "knowledge";
+  $("#notes-view").hidden = true;
   $("#empty-state").hidden = true;
   $("#kb-workspace").hidden = false;
   $("#kb-title").textContent = kb.name;
   $("#kb-owner").textContent = kb.name;
   $("#kb-description").textContent = kb.description || "上传资料后即可检索和提问";
-  $("#context-kb-name").textContent = kb.name;
   await loadDocuments();
   await loadConversations();
   await loadCollaboration();
@@ -330,6 +410,7 @@ function disconnectCollab() {
   state.collabComments = [];
   state.collabVersions = [];
   state.collabKnowledge = [];
+  state.replyToCommentId = null;
   $("#collab-page-title").textContent = "选择或新建知识卡";
   $("#collab-status").textContent = "未连接";
   $("#collab-presence").textContent = "0 人在线";
@@ -339,6 +420,7 @@ function disconnectCollab() {
   renderCollabComments();
   renderCollabVersions();
   renderCollabKnowledge();
+  $("#collab-reply-context").hidden = true;
 }
 
 async function connectCollabPage(pageId) {
@@ -470,9 +552,16 @@ function renderCollabComments() {
     return;
   }
   const canModerate = ["owner", "admin"].includes(state.selectedWorkspace?.role);
+  const replies = new Map();
+  for (const comment of state.collabComments.filter((item) => item.parent_id)) {
+    if (!replies.has(comment.parent_id)) replies.set(comment.parent_id, []);
+    replies.get(comment.parent_id).push(comment);
+  }
   list.innerHTML = state.collabComments
+    .filter((comment) => !comment.parent_id)
     .map((comment) => {
       const canDelete = canModerate || comment.user_id === state.user?.id;
+      const commentReplies = replies.get(comment.id) || [];
       return `
         <article class="collab-comment ${comment.resolved_at ? "is-resolved" : ""}">
           <div class="collab-comment-head">
@@ -481,6 +570,9 @@ function renderCollabComments() {
           </div>
           <p>${escapeHtml(comment.body)}</p>
           <div class="collab-comment-actions">
+            <button type="button" data-reply-comment="${escapeHtml(
+              comment.id,
+            )}">回复</button>
             ${
               state.collabCanEdit
                 ? `<button type="button" data-resolve-comment="${escapeHtml(comment.id)}">${
@@ -494,6 +586,29 @@ function renderCollabComments() {
                 : ""
             }
           </div>
+          ${
+            commentReplies.length
+              ? `<div class="collab-replies">${commentReplies
+                  .map(
+                    (reply) => `
+                      <article class="collab-reply">
+                        <div class="collab-comment-head">
+                          <strong>${escapeHtml(reply.author_email)}</strong>
+                          <small>${escapeHtml(formatDateTime(reply.created_at))}</small>
+                        </div>
+                        <p>${escapeHtml(reply.body)}</p>
+                        ${
+                          canModerate || reply.user_id === state.user?.id
+                            ? `<button type="button" class="danger-link" data-delete-comment="${escapeHtml(
+                                reply.id,
+                              )}">删除回复</button>`
+                            : ""
+                        }
+                      </article>`,
+                  )
+                  .join("")}</div>`
+              : ""
+          }
         </article>`;
     })
     .join("");
@@ -508,14 +623,31 @@ async function submitCollabComment(event) {
   try {
     await api(`/api/collab-pages/${state.collabPageId}/comments`, {
       method: "POST",
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body, parent_id: state.replyToCommentId }),
     });
     input.value = "";
+    state.replyToCommentId = null;
+    $("#collab-reply-context").hidden = true;
     await loadCollabComments();
     toast("评论已发布");
   } catch (error) {
     toast(error.message, true);
   }
+}
+
+function startCollabReply(commentId) {
+  const comment = state.collabComments.find((item) => item.id === commentId);
+  if (!comment) return;
+  state.replyToCommentId = commentId;
+  const context = $("#collab-reply-context");
+  $("span", context).textContent = `正在回复 ${comment.author_email}`;
+  context.hidden = false;
+  $("#collab-comment-input").focus();
+}
+
+function cancelCollabReply() {
+  state.replyToCommentId = null;
+  $("#collab-reply-context").hidden = true;
 }
 
 async function resolveCollabComment(commentId, resolved) {
@@ -780,13 +912,7 @@ async function createCollabPage(event) {
 }
 
 async function loadConversations() {
-  if (!state.selectedKb) {
-    state.conversations = [];
-    state.conversationId = null;
-    renderConversations();
-    return;
-  }
-  const data = await api(`/api/knowledge-bases/${state.selectedKb.id}/conversations`);
+  const data = await api("/api/conversations/recent");
   state.conversations = data.items;
   if (
     state.conversationId &&
@@ -794,13 +920,16 @@ async function loadConversations() {
   ) {
     state.conversationId = null;
   }
-  if (!state.conversationId && state.conversations.length) {
-    state.conversationId = state.conversations[0].id;
+  if (!state.conversationId) {
+    const selectedConversation = state.conversations.find(
+      (item) => item.kb_id === state.selectedKb?.id,
+    );
+    if (selectedConversation) state.conversationId = selectedConversation.id;
   }
   renderConversations();
-  if (state.conversationId) {
+  if (state.conversationId && state.mainView === "knowledge") {
     await loadConversationMessages(state.conversationId);
-  } else {
+  } else if (!state.conversationId) {
     resetChatView();
   }
 }
@@ -811,10 +940,141 @@ function renderConversations() {
       (item) => `
         <button class="conversation-item ${item.id === state.conversationId ? "is-active" : ""}" type="button" data-conversation-id="${escapeHtml(item.id)}">
           <strong>${escapeHtml(item.title)}</strong>
-          <small>${item.question_count || 0} 个问题</small>
+          <small>${escapeHtml(item.kb_name || "")} · ${item.question_count || 0} 个问题</small>
         </button>`,
     )
     .join("");
+}
+
+async function openConversation(conversationId) {
+  const conversation = state.conversations.find(
+    (item) => item.id === conversationId,
+  );
+  if (!conversation) return;
+  if (state.selectedKb?.id !== conversation.kb_id) {
+    const workspace = state.workspaces.find(
+      (item) => item.id === conversation.workspace_id,
+    );
+    if (workspace) {
+      state.selectedWorkspace = workspace;
+      state.knowledgeBases = state.allKnowledgeBases.filter(
+        (item) => item.workspace_id === workspace.id,
+      );
+      renderWorkspaceSwitcher();
+      renderSidebar();
+    }
+    await selectKnowledgeBase(conversation.kb_id, false);
+  }
+  state.mainView = "knowledge";
+  $("#notes-view").hidden = true;
+  $("#kb-workspace").hidden = false;
+  $("#empty-state").hidden = true;
+  state.conversationId = conversationId;
+  state.activeView = "knowledge";
+  switchView("knowledge");
+  renderConversations();
+  await loadConversationMessages(conversationId);
+}
+
+function noteButtonMarkup(messageId) {
+  if (!messageId) return "";
+  return `<button class="save-note-button" type="button" data-note-message-id="${escapeHtml(
+    messageId,
+  )}">保存到我的笔记</button>`;
+}
+
+async function loadNotes() {
+  const data = await api("/api/notes");
+  state.notes = data.items || [];
+  renderNotes();
+}
+
+function renderNotes() {
+  const list = $("#notes-list");
+  if (!state.notes.length) {
+    list.innerHTML =
+      '<div class="list-empty"><strong>还没有笔记</strong>在模型回答下方点击“保存到我的笔记”。</div>';
+    return;
+  }
+  list.innerHTML = state.notes
+    .map(
+      (note) => `
+        <article class="note-card">
+          <div class="note-card-head">
+            <div>
+              <h2>${escapeHtml(note.title)}</h2>
+              <time>${escapeHtml(formatDateTime(note.created_at))}</time>
+            </div>
+          </div>
+          <div class="note-card-content">${formatAnswerHtml(note.content)}</div>
+          <button class="note-delete" type="button" data-delete-note="${escapeHtml(
+            note.id,
+          )}">删除笔记</button>
+        </article>`,
+    )
+    .join("");
+}
+
+async function openNotes() {
+  state.mainView = "notes";
+  $("#kb-workspace").hidden = true;
+  $("#empty-state").hidden = true;
+  $("#notes-view").hidden = false;
+  try {
+    await loadNotes();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function closeNotes() {
+  state.mainView = "knowledge";
+  $("#notes-view").hidden = true;
+  if (state.selectedKb) {
+    $("#kb-workspace").hidden = false;
+    switchView(state.activeView === "collab" ? "collab" : "knowledge");
+  } else {
+    $("#empty-state").hidden = false;
+  }
+}
+
+function openNoteDialog(messageId) {
+  state.noteSourceMessageId = messageId;
+  $("#note-title").value = "";
+  $("#note-error").hidden = true;
+  $("#note-dialog").showModal();
+  window.setTimeout(() => $("#note-title").focus(), 0);
+}
+
+async function saveNote(event) {
+  event.preventDefault();
+  const error = $("#note-error");
+  error.hidden = true;
+  try {
+    await api("/api/notes/from-message", {
+      method: "POST",
+      body: JSON.stringify({
+        message_id: state.noteSourceMessageId,
+        title: $("#note-title").value.trim(),
+      }),
+    });
+    $("#note-dialog").close();
+    toast("回答已保存到我的笔记");
+    if (state.mainView === "notes") await loadNotes();
+  } catch (err) {
+    error.textContent = err.message;
+    error.hidden = false;
+  }
+}
+
+async function deleteNote(noteId) {
+  if (!window.confirm("确定删除这条笔记吗？")) return;
+  try {
+    await api(`/api/notes/${noteId}`, { method: "DELETE" });
+    await loadNotes();
+  } catch (error) {
+    toast(error.message, true);
+  }
 }
 
 async function loadConversationMessages(conversationId) {
@@ -836,9 +1096,10 @@ function renderHistoryMessage(message) {
     <div class="message-label">${message.generated_by === "llm" ? `模型回答 · ${escapeHtml(message.model || "")}` : "本地检索摘录"}</div>
     ${retrievalMarkup(message.citations || [])}
     <div class="answer-layer-title">模型补充回答</div>
-    <div class="answer-body">${escapeHtml(message.content).replaceAll("\n", "<br>")}</div>
+    <div class="answer-body formatted-answer">${formatAnswerHtml(message.content)}</div>
     ${message.warning ? `<div class="answer-warning">${escapeHtml(message.warning)}</div>` : ""}
     ${citationMarkup(message.citations || [])}
+    ${noteButtonMarkup(message.id)}
   </div>`;
 }
 
@@ -1308,12 +1569,14 @@ async function askQuestion(question) {
         body.textContent = accumulated;
       } else if (event === "completed") {
         $(".message-label", streaming).textContent = modeLabel(data);
-        body.textContent = data.expanded_answer || data.answer;
+        body.innerHTML = formatAnswerHtml(data.expanded_answer || data.answer);
         body.classList.remove("stream-cursor");
         meta.innerHTML =
           (data.warning
             ? `<div class="answer-warning">${escapeHtml(data.warning)}</div>`
-            : "") + citationMarkup(data.citations || []);
+            : "") +
+          citationMarkup(data.citations || []) +
+          noteButtonMarkup(data.message_id);
         streaming.removeAttribute("id");
       } else if (event === "error") {
         throw new Error(data.message || "回答生成失败");
@@ -1676,6 +1939,7 @@ async function saveModelConfig(event) {
       }),
     });
     toast("模型配置已保存");
+    await refreshWorkspaceModelStatus();
     await openAdminCenter();
   } catch (err) {
     error.textContent = err.message;
@@ -1738,8 +2002,7 @@ async function saveModelSettings(event) {
         clear_embedding_api_key: $("#model-settings-clear-embedding").checked,
       }),
     });
-    $("#llm-status").innerHTML =
-      "<b>模型已配置</b><br>回答会先展示检索原文，再生成补充回答";
+    await refreshWorkspaceModelStatus();
     toast("模型配置已保存");
     $("#model-settings-dialog").close();
   } catch (err) {
@@ -2022,6 +2285,7 @@ function bindEvents() {
   $("#members-button").addEventListener("click", openMembers);
   $("#admin-button").addEventListener("click", openAdminCenter);
   $("#model-settings-button").addEventListener("click", openModelSettings);
+  $("#open-model-settings-banner").addEventListener("click", openModelSettings);
   $("#model-settings-form").addEventListener("submit", saveModelSettings);
   $("#model-provider").addEventListener("change", applyModelPreset);
   $("#test-model-settings").addEventListener("click", testModelSettings);
@@ -2029,13 +2293,22 @@ function bindEvents() {
   $("#quota-form").addEventListener("submit", saveWorkspaceQuota);
   $("#kb-access-button").addEventListener("click", openKnowledgeBaseAccess);
   $("#save-kb-access").addEventListener("click", saveKnowledgeBaseAccess);
-  $("#new-conversation-button").addEventListener("click", resetChatView);
+  $("#new-conversation-button").addEventListener("click", () => {
+    closeNotes();
+    state.conversationId = null;
+    resetChatView();
+  });
   $("#conversation-list").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-conversation-id]");
     if (!button) return;
-    state.conversationId = button.dataset.conversationId;
-    renderConversations();
-    await loadConversationMessages(state.conversationId);
+    await openConversation(button.dataset.conversationId);
+  });
+  $("#my-notes-button").addEventListener("click", openNotes);
+  $("#notes-back-button").addEventListener("click", closeNotes);
+  $("#note-form").addEventListener("submit", saveNote);
+  $("#notes-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-delete-note]");
+    if (button) deleteNote(button.dataset.deleteNote);
   });
   $("#new-collab-page").addEventListener("click", () => {
     $("#collab-page-dialog").showModal();
@@ -2051,6 +2324,11 @@ function bindEvents() {
   });
   $("#collab-comment-form").addEventListener("submit", submitCollabComment);
   $("#collab-comment-list").addEventListener("click", (event) => {
+    const replyButton = event.target.closest("[data-reply-comment]");
+    if (replyButton) {
+      startCollabReply(replyButton.dataset.replyComment);
+      return;
+    }
     const resolveButton = event.target.closest("[data-resolve-comment]");
     if (resolveButton) {
       const comment = state.collabComments.find(
@@ -2062,6 +2340,7 @@ function bindEvents() {
     const deleteButton = event.target.closest("[data-delete-comment]");
     if (deleteButton) deleteCollabComment(deleteButton.dataset.deleteComment);
   });
+  $("#cancel-collab-reply").addEventListener("click", cancelCollabReply);
   $("#save-collab-version").addEventListener("click", saveCollabVersion);
   $("#collab-version-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-restore-version]");
@@ -2177,7 +2456,12 @@ function bindEvents() {
       return;
     }
     const button = event.target.closest(".citation-button");
-    if (button) openCitation(button);
+    if (button) {
+      openCitation(button);
+      return;
+    }
+    const noteButton = event.target.closest("[data-note-message-id]");
+    if (noteButton) openNoteDialog(noteButton.dataset.noteMessageId);
   });
   $$("[data-close-dialog]").forEach((button) => {
     button.addEventListener("click", () => $(`#${button.dataset.closeDialog}`).close());

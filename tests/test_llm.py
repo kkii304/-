@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from app.answering import normalize_answer_text
 from app.llm import LlmUnavailable, generate_with_llm
 
 
@@ -49,3 +50,13 @@ def test_provider_errors_redact_api_keys(settings, monkeypatch):
     assert secret not in message
     assert "sk-abcdefgh12345678" not in message
     assert "[REDACTED]" in message
+
+
+def test_answer_format_removes_markdown_bullets():
+    formatted = normalize_answer_text(
+        "# 结论\n\n- 第一点\n- 第二点\n\n**模型补充**：完整说明。"
+    )
+    assert "（1）第一点" in formatted
+    assert "（2）第二点" in formatted
+    assert "#" not in formatted
+    assert "**" not in formatted

@@ -50,14 +50,32 @@ def effective_settings(
         return settings
     llm_key = decrypt_secret(config["llm_api_key_encrypted"], settings)
     embedding_key = decrypt_secret(config["embedding_api_key_encrypted"], settings)
+    workspace_llm_override = bool(
+        config.get("llm_base_url")
+        or config.get("llm_model")
+        or config.get("llm_api_key_encrypted")
+    )
+    workspace_embedding_override = bool(
+        config.get("embedding_base_url")
+        or config.get("embedding_model")
+        or config.get("embedding_api_key_encrypted")
+    )
     return replace(
         settings,
         llm_base_url=(config["llm_base_url"] or settings.llm_base_url).rstrip("/"),
         llm_model=config["llm_model"] or settings.llm_model,
-        llm_api_key=llm_key or settings.llm_api_key,
+        llm_api_key=(
+            llm_key
+            if workspace_llm_override
+            else settings.llm_api_key
+        ),
         embedding_base_url=(
             config["embedding_base_url"] or settings.embedding_base_url
         ).rstrip("/"),
         embedding_model=config["embedding_model"] or settings.embedding_model,
-        embedding_api_key=embedding_key or settings.embedding_api_key,
+        embedding_api_key=(
+            embedding_key
+            if workspace_embedding_override
+            else settings.embedding_api_key
+        ),
     )

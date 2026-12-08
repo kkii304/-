@@ -295,10 +295,25 @@ def test_persistent_conversation_and_streaming_answer(
     assert messages[1]["role"] == "assistant"
     assert messages[1]["citations"]
 
+    note = registered_client.post(
+        "/api/notes/from-message",
+        json={"message_id": messages[1]["id"], "title": "发布日期笔记"},
+    )
+    assert note.status_code == 201
+    assert note.json()["content"] == messages[1]["content"]
+    notes = registered_client.get("/api/notes").json()["items"]
+    assert notes[0]["title"] == "发布日期笔记"
+    assert registered_client.delete(
+        f"/api/notes/{note.json()['id']}"
+    ).status_code == 200
+
     items = registered_client.get(
         f"/api/knowledge-bases/{default_kb['id']}/conversations"
     ).json()["items"]
     assert items[0]["question_count"] == 1
+    recent = registered_client.get("/api/conversations/recent").json()["items"]
+    assert recent[0]["id"] == conversation_id
+    assert recent[0]["kb_name"] == default_kb["name"]
 
 
 def test_collab_page_token_for_editor_and_viewer(
@@ -366,6 +381,12 @@ def test_collab_page_token_for_editor_and_viewer(
         )
         assert owner_comments.status_code == 200
         assert owner_comments.json()["items"][0]["body"] == "请补充数据来源"
+        reply = owner.post(
+            f"/api/collab-pages/{page.json()['id']}/comments",
+            json={"body": "补充来源链接", "parent_id": comment.json()["id"]},
+        )
+        assert reply.status_code == 201
+        assert reply.json()["parent_id"] == comment.json()["id"]
         viewer_resolve = member.patch(
             f"/api/collab-pages/{page.json()['id']}/comments/{comment.json()['id']}",
             json={"resolved": True},
@@ -469,6 +490,27 @@ def test_workspace_model_config_is_encrypted_and_effective(settings):
         effective = effective_settings(app.state.db, settings, workspace["id"])
         assert effective.llm_api_key == "super-secret-key"
         assert effective.embedding_model == "test-embedding"
+
+        cleared = client.put(
+            f"/api/workspaces/{workspace['id']}/admin/models",
+            json={
+                "llm_base_url": "https://llm.example.com/v1",
+                "llm_model": "test-chat",
+                "llm_api_key": None,
+                "clear_llm_api_key": True,
+                "embedding_base_url": "https://embed.example.com/v1",
+                "embedding_model": "test-embedding",
+                "embedding_api_key": None,
+                "clear_embedding_api_key": True,
+            },
+        )
+        assert cleared.status_code == 200
+        cleared_status = client.get(
+            f"/api/workspaces/{workspace['id']}/admin/models"
+        ).json()
+        assert cleared_status["llm_configured"] is False
+        assert cleared_status["has_llm_api_key"] is False
+        assert cleared_status["embedding_configured"] is False
 
 
 def test_personal_workspace_can_configure_models(settings):

@@ -254,6 +254,7 @@ CREATE INDEX IF NOT EXISTS idx_collab_updates_page
 CREATE TABLE IF NOT EXISTS collab_comments (
     id TEXT PRIMARY KEY,
     page_id TEXT NOT NULL REFERENCES collab_pages(id) ON DELETE CASCADE,
+    parent_id TEXT,
     user_id TEXT,
     author_email TEXT NOT NULL,
     body TEXT NOT NULL,
@@ -262,6 +263,16 @@ CREATE TABLE IF NOT EXISTS collab_comments (
 );
 CREATE INDEX IF NOT EXISTS idx_collab_comments_page
     ON collab_comments(page_id, created_at);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source_message_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_user ON notes(user_id, created_at);
 
 CREATE TABLE IF NOT EXISTS collab_versions (
     id TEXT PRIMARY KEY,
@@ -400,6 +411,12 @@ class Database:
                 self._migrate_knowledge_bases(conn)
                 self._migrate_audit_events(conn)
                 self._migrate_users(conn)
+                self._migrate_collab_comments(conn)
+            else:
+                conn.execute(
+                    "ALTER TABLE collab_comments "
+                    "ADD COLUMN IF NOT EXISTS parent_id TEXT"
+                )
             conn.commit()
 
     def ping(self) -> bool:
@@ -491,6 +508,15 @@ class Database:
                 "ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0"
             )
             conn.execute("UPDATE users SET email_verified = 1")
+
+    @staticmethod
+    def _migrate_collab_comments(conn: sqlite3.Connection) -> None:
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(collab_comments)").fetchall()
+        }
+        if "parent_id" not in columns:
+            conn.execute("ALTER TABLE collab_comments ADD COLUMN parent_id TEXT")
 
     def create_user_with_defaults(
         self,
@@ -1521,6 +1547,88 @@ class Database:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_recent_conversations(
+        self,
+        user_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT c.*, kb.name AS kb_name, kb.workspace_id, "
+                "w.name AS workspace_name, "
+                "(SELECT COUNT(*) FROM messages m "
+                " WHERE m.conversation_id = c.id AND m.role = 'user') AS question_count "
+                "FROM conversations c "
+                "JOIN knowledge_bases kb ON kb.id = c.kb_id "
+                "JOIN workspaces w ON w.id = kb.workspace_id "
+                "JOIN workspace_members wm ON wm.workspace_id = w.id "
+                "AND wm.user_id = ? "
+                "WHERE c.user_id = ? "
+                "ORDER BY c.updated_at DESC LIMIT ?",
+                (user_id, user_id, min(max(limit, 1), 100)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_note_from_message(
+        self,
+        *,
+        user_id: str,
+        message_id: str,
+        title: str,
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            message = conn.execute(
+                "SELECT m.* FROM messages m "
+                "JOIN conversations c ON c.id = m.conversation_id "
+                "WHERE m.id = ? AND c.user_id = ? AND m.role = 'assistant'",
+                (message_id, user_id),
+            ).fetchone()
+            if not message:
+                return None
+            note_id = new_id()
+            timestamp = now_iso()
+            conn.execute(
+                "INSERT INTO notes("
+                "id, user_id, title, content, source_message_id, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    note_id,
+                    user_id,
+                    title,
+                    message["content"],
+                    message_id,
+                    timestamp,
+                ),
+            )
+            conn.commit()
+        return self.get_note(note_id, user_id)
+
+    def get_note(self, note_id: str, user_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM notes WHERE id = ? AND user_id = ?",
+                (note_id, user_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_notes(self, user_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notes WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_note(self, note_id: str, user_id: str) -> bool:
+        with self.connect() as conn:
+            cursor = conn.execute(
+                "DELETE FROM notes WHERE id = ? AND user_id = ?",
+                (note_id, user_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     def add_message(
         self,
         *,
@@ -1671,15 +1779,24 @@ class Database:
         user_id: str,
         author_email: str,
         body: str,
+        parent_id: str | None = None,
     ) -> dict[str, Any]:
         comment_id = new_id()
         timestamp = now_iso()
         with self.connect() as conn:
             conn.execute(
                 "INSERT INTO collab_comments("
-                "id, page_id, user_id, author_email, body, created_at"
-                ") VALUES (?, ?, ?, ?, ?, ?)",
-                (comment_id, page_id, user_id, author_email, body, timestamp),
+                "id, page_id, parent_id, user_id, author_email, body, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    comment_id,
+                    page_id,
+                    parent_id,
+                    user_id,
+                    author_email,
+                    body,
+                    timestamp,
+                ),
             )
             conn.commit()
         return self.get_collab_comment(comment_id) or {}
@@ -1696,7 +1813,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM collab_comments WHERE page_id = ? "
-                "ORDER BY CASE WHEN resolved_at IS NULL THEN 0 ELSE 1 END, created_at",
+                "ORDER BY created_at",
                 (page_id,),
             ).fetchall()
         return [dict(row) for row in rows]

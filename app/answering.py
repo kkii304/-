@@ -9,6 +9,41 @@ from .embeddings import embed_texts
 from .retrieval import hybrid_search
 
 
+def normalize_answer_text(text: str) -> str:
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    output: list[str] = []
+    bullet_number = 0
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            if output and output[-1] != "":
+                output.append("")
+            continue
+        if re.fullmatch(r"[-*_]{3,}", line):
+            continue
+        line = re.sub(r"^#{1,6}\s*", "", line)
+        line = (
+            line.replace("**", "")
+            .replace("*", "")
+            .replace("__", "")
+            .replace("`", "")
+        )
+        bullet = re.match(r"^[-*+]\s+(.+)$", line)
+        if bullet:
+            bullet_number += 1
+            output.append(f"（{bullet_number}）{bullet.group(1).strip()}")
+            continue
+        if re.match(r"^[一二三四五六七八九十]+、", line) or re.match(
+            r"^\d+\.\s*", line
+        ):
+            bullet_number = 0
+        line = re.sub(r"^(\d+)\)\s*", r"\1. ", line)
+        output.append(line)
+    while output and output[-1] == "":
+        output.pop()
+    return "\n".join(output)
+
+
 def _snippet(text: str, max_length: int = 520) -> str:
     compact = re.sub(r"\s+", " ", text).strip()
     if len(compact) <= max_length:
@@ -153,7 +188,7 @@ def answer_question(
         }
 
     if not llm_configured(settings):
-        expanded_answer = _extractive_answer(evidence)
+        expanded_answer = normalize_answer_text(_extractive_answer(evidence))
         return {
             "answer": _combined_answer(retrieval_results, expanded_answer),
             "expanded_answer": expanded_answer,
@@ -168,7 +203,7 @@ def answer_question(
     try:
         result = generate_with_llm(settings=settings, question=question, evidence=evidence)
         result.answer, valid_citations = select_used_citations(
-            result.answer,
+            normalize_answer_text(result.answer),
             citations,
             evidence,
         )
@@ -183,7 +218,7 @@ def answer_question(
             "warning": embedding_warning,
         }
     except LlmUnavailable as exc:
-        expanded_answer = _extractive_answer(evidence)
+        expanded_answer = normalize_answer_text(_extractive_answer(evidence))
         return {
             "answer": _combined_answer(retrieval_results, expanded_answer),
             "expanded_answer": expanded_answer,
