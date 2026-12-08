@@ -1,0 +1,588 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123652">
+  <title>知汇 KnowledgeHub</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./app.css?v=0.8.0">
+  <script src="./runtime-config.js"></script>
+  <script src="./collab.js?v=0.8.0" defer></script>
+  <script src="./app.js?v=0.8.0" defer></script>
+</head>
+<body>
+  <div id="auth-view" class="auth-shell">
+    <section class="auth-story">
+      <a class="brand brand-light" href="./" aria-label="知汇首页">
+        <span class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+        <span>知汇 <small>KnowledgeHub</small></span>
+      </a>
+      <div class="auth-copy">
+        <p class="eyebrow">PRIVATE KNOWLEDGE · TRACEABLE ANSWERS</p>
+        <h1>把散落的资料，<br>变成可追溯的知识。</h1>
+        <p class="auth-lead">上传 PDF、Word、PPT 与表格，在一个私有知识库里检索、提问，并回到原文核对每一条答案。</p>
+        <div class="feature-row">
+          <span>私有知识库</span>
+          <span>原文引用</span>
+          <span>跨端账号</span>
+        </div>
+      </div>
+      <div class="knowledge-preview" aria-hidden="true">
+        <div class="preview-orbit orbit-a"></div>
+        <div class="preview-orbit orbit-b"></div>
+        <div class="preview-card preview-main">
+          <div class="preview-top"><span>课程与项目资料</span><b>12 份</b></div>
+          <div class="preview-line wide"></div>
+          <div class="preview-line"></div>
+          <div class="preview-answer">
+            <span>回答基于 3 条资料</span>
+            <strong>查看出处 [S1]</strong>
+          </div>
+        </div>
+        <div class="preview-card preview-float">
+          <span class="status-dot"></span>
+          <div><b>知识库已就绪</b><small>检索与引用可用</small></div>
+        </div>
+      </div>
+      <p class="auth-footnote">第一阶段可本地运行 · 数据默认仅保存在你的服务器</p>
+    </section>
+
+    <section class="auth-panel">
+      <div class="auth-card">
+        <div class="auth-heading">
+          <p class="eyebrow">WELCOME BACK</p>
+          <h2 id="auth-heading">开始你的知识工作流</h2>
+          <p>登录后即可进入个人私有知识库。</p>
+        </div>
+        <div class="auth-tabs" role="tablist" aria-label="登录方式">
+          <button class="auth-tab is-active" type="button" data-auth-tab="login" role="tab" aria-selected="true">登录</button>
+          <button class="auth-tab" type="button" data-auth-tab="phone" role="tab" aria-selected="false">手机</button>
+          <button class="auth-tab" type="button" data-auth-tab="register" role="tab" aria-selected="false">注册</button>
+        </div>
+        <form id="login-form" class="auth-form" data-auth-panel="login">
+          <label>邮箱
+            <input id="login-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+          </label>
+          <label>密码
+            <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="输入密码" required>
+          </label>
+          <button id="forgot-password-button" class="link-button" type="button">忘记密码？</button>
+          <button class="button button-primary button-wide" type="submit">进入知识库</button>
+        </form>
+        <form id="register-form" class="auth-form" data-auth-panel="register" hidden>
+          <label>邮箱
+            <input id="register-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+          </label>
+          <label>设置密码
+            <input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="至少 8 位" required>
+          </label>
+          <button class="button button-primary button-wide" type="submit">创建账号与默认知识库</button>
+          <p class="form-note">注册后自动创建个人工作区和“我的知识库”。</p>
+        </form>
+        <form id="phone-form" class="auth-form" data-auth-panel="phone" hidden>
+          <label>手机号
+            <input id="phone-number" type="tel" autocomplete="tel" placeholder="+86 13800000000" required>
+          </label>
+          <label>验证码
+            <div class="code-row">
+              <input id="phone-code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="6 位验证码" required>
+              <button id="send-phone-code" class="button button-secondary" type="button">获取验证码</button>
+            </div>
+          </label>
+          <button class="button button-primary button-wide" type="submit">手机号登录 / 注册</button>
+          <p class="form-note">未注册手机号验证成功后将自动创建私有工作区。</p>
+        </form>
+        <p id="auth-error" class="form-error" role="alert" hidden></p>
+      </div>
+    </section>
+  </div>
+
+  <div id="app-view" class="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="./" aria-label="知汇首页">
+        <span class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </span>
+        <span>知汇</span>
+      </a>
+      <div class="workspace-switcher">
+        <select id="workspace-select" aria-label="切换工作区"></select>
+        <button id="create-workspace-button" class="icon-button" type="button" aria-label="创建团队工作区">＋</button>
+      </div>
+      <div class="workspace-caption">
+        <span id="workspace-role">个人空间</span>
+        <span class="online-pill"><i></i>在线</span>
+      </div>
+      <div class="sidebar-section-title">
+        <span>我的知识库</span>
+        <button id="new-kb-button" class="icon-button" type="button" aria-label="新建知识库">＋</button>
+      </div>
+      <nav id="kb-list" class="kb-list" aria-label="知识库列表"></nav>
+      <div class="sidebar-section-title">
+        <span>最近会话</span>
+      </div>
+      <div id="conversation-list" class="sidebar-conversation-list"></div>
+      <button id="my-notes-button" class="sidebar-settings-button notes-nav-button" type="button">我的笔记</button>
+      <div class="sidebar-spacer"></div>
+      <div id="llm-status" class="llm-status"></div>
+      <button id="model-settings-button" class="sidebar-settings-button" type="button">模型与检索配置</button>
+      <div class="user-card">
+        <span id="user-avatar" class="avatar">U</span>
+        <div>
+          <strong id="user-email"></strong>
+          <div class="user-card-actions">
+            <button id="logout-button" type="button">退出登录</button>
+            <button id="delete-account-button" class="danger-link" type="button">注销账号</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="mobile-header">
+        <a class="brand" href="./">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>知汇</span>
+        </a>
+        <button id="sidebar-toggle" class="icon-button" type="button" aria-label="打开知识库列表">☰</button>
+      </header>
+
+      <section id="empty-state" class="empty-state" hidden>
+        <div class="empty-mark">＋</div>
+        <p class="eyebrow">START HERE</p>
+        <h1>创建你的第一个知识库</h1>
+        <p>资料会留在这里，回答会带着出处回来。</p>
+        <button class="button button-primary" type="button" data-open-kb>新建知识库</button>
+      </section>
+
+      <section id="kb-workspace" hidden>
+        <header class="workspace-header">
+          <div>
+            <div class="breadcrumb">个人工作区 / <span id="kb-owner">我的知识库</span></div>
+            <h1 id="kb-title">我的知识库</h1>
+            <p id="kb-description"></p>
+          </div>
+          <div class="header-actions">
+            <button id="admin-button" class="button button-secondary" type="button" hidden>管理</button>
+            <button id="kb-access-button" class="button button-secondary" type="button" hidden>知识库权限</button>
+            <button id="members-button" class="button button-secondary" type="button" hidden>团队成员</button>
+            <button id="upload-trigger" class="button button-primary" type="button">
+              <span>↑</span> 上传资料
+            </button>
+          </div>
+        </header>
+
+        <div class="stat-strip">
+          <div><span>资料数量</span><strong id="doc-count">0</strong></div>
+          <div><span>存储占用</span><strong id="storage-size">0 MB</strong></div>
+          <div><span>回答模式</span><strong id="answer-mode">严格知识库</strong></div>
+          <div><span>引用能力</span><strong class="green-text">已开启</strong></div>
+        </div>
+        <div id="model-config-banner" class="model-config-banner" hidden>
+          <div>
+            <strong>还没有配置大模型</strong>
+            <span>当前只能使用本地检索摘录。配置后可以获得完整的上下文回答。</span>
+          </div>
+          <button id="open-model-settings-banner" class="button button-primary" type="button">立即配置</button>
+        </div>
+
+        <div class="workspace-tabs" role="tablist">
+          <button class="workspace-tab is-active" type="button" data-view="knowledge" role="tab" aria-selected="true">知识库</button>
+          <button class="workspace-tab" type="button" data-view="collab" role="tab" aria-selected="false">协作</button>
+        </div>
+
+        <div id="documents-view" class="panel-view">
+          <label id="drop-zone" class="drop-zone" for="file-input">
+            <input id="file-input" type="file" multiple accept=".pdf,.docx,.pptx,.xlsx,.csv,.txt,.md,.png,.jpg,.jpeg,.webp,.zip,.7z,.rar">
+            <span class="upload-glyph">↑</span>
+            <strong>拖入资料，或点击选择文件</strong>
+            <small id="upload-limit-note">支持 PDF、Word、PPT、Excel、CSV、TXT、Markdown、图片、ZIP/7Z/RAR · 单文件最大 100 MB</small>
+          </label>
+          <div id="upload-progress" class="upload-progress" hidden>
+            <div class="progress-copy"><span id="progress-name"></span><span id="progress-percent">0%</span></div>
+            <div class="progress-track"><span id="progress-bar"></span></div>
+          </div>
+          <div id="topics-section" hidden>
+            <div class="section-heading">
+              <h2>主题知识卡</h2>
+              <span>同名不同格式会自动归组</span>
+            </div>
+            <div id="topic-list" class="topic-grid"></div>
+          </div>
+          <div class="section-heading">
+            <h2>知识资料</h2>
+            <span id="document-list-summary">还没有资料</span>
+          </div>
+          <div class="document-toolbar">
+            <input id="document-search" type="search" placeholder="搜索文件名、标签或摘要…" aria-label="搜索资料">
+            <select id="document-status-filter" aria-label="按处理状态筛选">
+              <option value="all">全部状态</option>
+              <option value="ready">可检索</option>
+              <option value="processing">处理中</option>
+              <option value="failed">处理失败</option>
+            </select>
+          </div>
+          <div id="document-list" class="document-list"></div>
+        </div>
+
+        <div id="ask-view" class="panel-view knowledge-qa">
+          <div class="section-heading qa-heading">
+            <h2>直接问答</h2>
+            <span>先在下方检索原文，再基于同一知识库生成上下文回答</span>
+          </div>
+          <div class="ask-layout">
+            <section class="chat-card">
+              <div id="chat-messages" class="chat-messages">
+                <div class="chat-empty">
+                  <span class="ask-glyph">⌕</span>
+                  <h2>从你的资料里找答案</h2>
+                  <p>问题会先检索当前知识库，再基于命中片段回答。</p>
+                  <div class="prompt-suggestions">
+                    <button type="button" data-question="帮我总结一下知识库里最重要的内容">总结核心内容</button>
+                    <button type="button" data-question="知识库里有哪些关键结论？">提取关键结论</button>
+                    <button type="button" data-question="不同资料之间有没有不一致的地方？">检查内容冲突</button>
+                  </div>
+                </div>
+              </div>
+              <form id="ask-form" class="ask-form">
+                <label class="sr-only" for="question-input">输入问题</label>
+                <textarea id="question-input" rows="2" maxlength="2000" placeholder="向这个知识库提问…" required></textarea>
+                <div class="ask-form-actions">
+                  <button id="new-conversation-button" class="button button-secondary" type="button">创建新会话</button>
+                  <button id="ask-button" class="button button-primary" type="submit">提问</button>
+                </div>
+              </form>
+              <p class="ask-note">答案仅基于当前知识库；未配置模型时返回本地检索摘录。</p>
+            </section>
+          </div>
+        </div>
+
+        <div id="collab-view" class="panel-view" hidden>
+          <div class="collab-layout">
+            <aside class="collab-list-card">
+              <div class="collab-list-head">
+                <h2>知识卡</h2>
+                <button id="new-collab-page" class="icon-button" type="button" aria-label="新建知识卡">＋</button>
+              </div>
+              <p>多人实时编辑，内容自动保存。</p>
+              <div id="collab-page-list" class="collab-page-list"></div>
+            </aside>
+            <section id="collab-editor-card" class="collab-editor-card">
+              <header class="collab-editor-head">
+                <div>
+                  <span class="eyebrow">LIVE KNOWLEDGE CARD</span>
+                  <h2 id="collab-page-title">选择或新建知识卡</h2>
+                </div>
+                <div class="collab-live">
+                  <span id="collab-status">未连接</span>
+                  <small id="collab-presence">0 人在线</small>
+                </div>
+              </header>
+              <textarea id="collab-editor" class="collab-editor" placeholder="连接知识卡后，在这里共同记录结论、引用和待办…" disabled></textarea>
+              <footer class="collab-editor-foot">
+                <span>编辑内容会实时同步给当前知识库的协作者</span>
+                <span id="collab-mode"></span>
+              </footer>
+            </section>
+            <aside class="collab-side-card">
+              <div class="collab-side-tabs" role="tablist" aria-label="知识卡协作工具">
+                <button class="is-active" type="button" data-collab-panel="knowledge" role="tab">知识资料</button>
+                <button type="button" data-collab-panel="versions" role="tab">版本提交</button>
+                <button type="button" data-collab-panel="comments" role="tab">评论</button>
+              </div>
+              <div id="collab-comments-panel" class="collab-side-panel" hidden>
+                <div id="collab-reply-context" class="collab-reply-context" hidden>
+                  <span></span>
+                  <button type="button" id="cancel-collab-reply">取消回复</button>
+                </div>
+                <form id="collab-comment-form" class="collab-comment-form">
+                  <textarea id="collab-comment-input" rows="3" maxlength="2000" placeholder="补充问题、讨论结论或待办…" required></textarea>
+                  <button class="button button-primary" type="submit">发表评论</button>
+                </form>
+                <div id="collab-comment-list" class="collab-comment-list">
+                  <div class="list-empty"><strong>还没有评论</strong>用评论记录讨论和修改意见。</div>
+                </div>
+              </div>
+              <div id="collab-versions-panel" class="collab-side-panel" hidden>
+                <button id="save-collab-version" class="button button-secondary button-wide" type="button">提交当前命名版本</button>
+                <p class="collab-side-hint">命名版本用于保留重要节点，恢复时会生成新的同步记录。</p>
+                <div id="collab-version-list" class="collab-version-list">
+                  <div class="list-empty"><strong>还没有命名版本</strong>完成重要编辑后保存一个版本。</div>
+                </div>
+              </div>
+              <div id="collab-knowledge-panel" class="collab-side-panel">
+                <p class="collab-side-hint">从下面拖动当前知识库的主题知识卡或资料到编辑器，也可以点击“带入”。所有协作者都能查看共享的资料快照。</p>
+                <div id="collab-knowledge-sources" class="collab-source-list"></div>
+                <div class="collab-source-heading">已共享资料</div>
+                <div id="collab-knowledge-list" class="collab-version-list">
+                  <div class="list-empty"><strong>还没有带入资料</strong>拖动资料或主题卡到编辑器。</div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+      <section id="notes-view" class="notes-view" hidden>
+        <div class="notes-view-head">
+          <div>
+            <p class="eyebrow">MY NOTES</p>
+            <h1>我的笔记</h1>
+            <p>从模型回答保存的笔记，按添加时间倒序排列。</p>
+          </div>
+          <button id="notes-back-button" class="button button-secondary" type="button">返回知识库</button>
+        </div>
+        <div id="notes-list" class="notes-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="kb-dialog" class="modal">
+    <form id="kb-form" method="dialog" class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="kb-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">NEW KNOWLEDGE BASE</p>
+      <h2>新建私有知识库</h2>
+      <p>建议按课程、项目或主题拆分，资料少时也可以只使用默认知识库。</p>
+      <label>名称
+        <input id="kb-name" name="name" maxlength="80" placeholder="例如：产品经理课程" required>
+      </label>
+      <label>说明
+        <textarea id="kb-description" name="description" maxlength="500" rows="3" placeholder="这个知识库主要存放什么资料？"></textarea>
+      </label>
+      <p id="kb-error" class="form-error" role="alert" hidden></p>
+      <button class="button button-primary button-wide" type="submit">创建知识库</button>
+    </form>
+  </dialog>
+
+  <dialog id="citation-dialog" class="modal citation-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="citation-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">SOURCE EVIDENCE</p>
+      <h2 id="citation-title">资料来源</h2>
+      <p id="citation-location" class="citation-location"></p>
+      <blockquote id="citation-text"></blockquote>
+      <div class="citation-actions">
+        <a id="open-source-link" class="button button-secondary" href="#" target="_blank" rel="noopener">打开原文件</a>
+        <a id="download-source-link" class="button button-secondary" href="#">下载原文件</a>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="topic-dialog" class="modal topic-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="topic-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">TOPIC KNOWLEDGE CARD</p>
+      <h2 id="topic-dialog-title">主题知识卡</h2>
+      <p id="topic-dialog-summary" class="topic-dialog-summary"></p>
+      <div id="topic-dialog-tags" class="doc-tags"></div>
+      <div id="topic-dialog-conflicts"></div>
+      <h3>主题资料</h3>
+      <div id="topic-dialog-documents" class="topic-document-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="collab-knowledge-dialog" class="modal topic-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="collab-knowledge-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">SHARED KNOWLEDGE SNAPSHOT</p>
+      <h2 id="collab-knowledge-title">协作资料</h2>
+      <p id="collab-knowledge-meta"></p>
+      <pre id="collab-knowledge-content" class="shared-knowledge-content"></pre>
+    </div>
+  </dialog>
+
+  <dialog id="workspace-dialog" class="modal">
+    <form id="workspace-form" method="dialog" class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="workspace-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">NEW TEAM WORKSPACE</p>
+      <h2>创建团队工作区</h2>
+      <p>团队空间默认创建一个“团队知识库”，之后可邀请成员并分配角色。</p>
+      <label>工作区名称
+        <input id="workspace-name" name="name" maxlength="80" placeholder="例如：产品研发团队" required>
+      </label>
+      <p id="workspace-error" class="form-error" role="alert" hidden></p>
+      <button class="button button-primary button-wide" type="submit">创建团队空间</button>
+    </form>
+  </dialog>
+
+  <dialog id="members-dialog" class="modal members-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="members-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">TEAM ACCESS</p>
+      <h2>团队成员与权限</h2>
+      <p id="members-caption">所有者和管理员可以邀请成员、调整角色。</p>
+      <div id="member-list" class="member-list"></div>
+      <div id="pending-invites-section" class="admin-section" hidden>
+        <h3>待接受邀请</h3>
+        <div id="pending-invite-list" class="member-list"></div>
+      </div>
+      <form id="invite-form" class="invite-form">
+        <label>成员邮箱
+          <input id="invite-email" type="email" placeholder="member@example.com" required>
+        </label>
+        <label>角色
+          <select id="invite-role">
+            <option value="editor">编辑者</option>
+            <option value="viewer">只读成员</option>
+            <option value="admin">管理员</option>
+          </select>
+        </label>
+        <button class="button button-primary" type="submit">邀请成员</button>
+      </form>
+      <p id="members-error" class="form-error" role="alert" hidden></p>
+    </div>
+  </dialog>
+
+  <dialog id="kb-access-dialog" class="modal members-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="kb-access-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">KNOWLEDGE BASE ACCESS</p>
+      <h2>知识库访问权限</h2>
+      <p>工作区所有者和管理员始终可访问。其他成员可按知识库单独授权。</p>
+      <label>访问范围
+        <select id="kb-access-mode">
+          <option value="workspace">整个团队可访问</option>
+          <option value="restricted">仅指定成员可访问</option>
+        </select>
+      </label>
+      <div id="kb-access-list" class="member-list"></div>
+      <p id="kb-access-error" class="form-error" role="alert" hidden></p>
+      <button id="save-kb-access" class="button button-primary button-wide" type="button">保存知识库权限</button>
+    </div>
+  </dialog>
+
+  <dialog id="collab-page-dialog" class="modal">
+    <form id="collab-page-form" method="dialog" class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="collab-page-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">NEW LIVE KNOWLEDGE CARD</p>
+      <h2>新建协作知识卡</h2>
+      <p>适合记录讨论结论、项目进展和带引用的知识整理。</p>
+      <label>标题
+        <input id="collab-page-name" maxlength="100" placeholder="例如：差旅制度整理" required>
+      </label>
+      <p id="collab-page-error" class="form-error" role="alert" hidden></p>
+      <button class="button button-primary button-wide" type="submit">创建知识卡</button>
+    </form>
+  </dialog>
+
+  <dialog id="admin-dialog" class="modal admin-modal">
+    <div class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="admin-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">WORKSPACE ADMIN</p>
+      <h2>团队管理工作台</h2>
+      <div id="admin-stats" class="admin-stats"></div>
+      <div class="admin-section">
+        <h3>模型与能力</h3>
+        <div id="admin-models"></div>
+        <form id="model-config-form" class="model-config-form">
+          <label>LLM Base URL
+            <input id="model-llm-base-url" placeholder="https://api.example.com/v1">
+          </label>
+          <label>回答模型
+            <input id="model-llm-name" placeholder="model-name">
+          </label>
+          <label>LLM API Key
+            <input id="model-llm-key" type="password" placeholder="留空表示保留已有密钥">
+          </label>
+          <label class="inline-check"><input id="clear-llm-key" type="checkbox"> 清除 LLM 密钥</label>
+          <label>Embedding Base URL
+            <input id="model-embedding-base-url" placeholder="https://api.example.com/v1">
+          </label>
+          <label>Embedding 模型
+            <input id="model-embedding-name" placeholder="embedding-model">
+          </label>
+          <label>Embedding API Key
+            <input id="model-embedding-key" type="password" placeholder="留空表示保留已有密钥">
+          </label>
+          <label class="inline-check"><input id="clear-embedding-key" type="checkbox"> 清除 Embedding 密钥</label>
+          <p id="model-config-error" class="form-error" role="alert" hidden></p>
+          <button class="button button-primary" type="submit">保存模型配置</button>
+        </form>
+      </div>
+      <div class="admin-section">
+        <h3>团队额度</h3>
+        <div id="admin-quota-usage" class="model-status-grid"></div>
+        <form id="quota-form" class="model-config-form">
+          <label>每月提问上限
+            <input id="quota-questions" type="number" min="0" step="1" placeholder="0 表示不限制">
+          </label>
+          <label>存储上限（MB）
+            <input id="quota-storage-mb" type="number" min="0" step="1" placeholder="0 表示不限制">
+          </label>
+          <p class="form-note">额度按团队工作区统一计算；0 表示不限制。</p>
+          <button class="button button-primary" type="submit">保存团队额度</button>
+        </form>
+      </div>
+      <div class="admin-section">
+        <h3>最近审计</h3>
+        <div id="admin-audit" class="audit-list"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="model-settings-dialog" class="modal model-settings-modal">
+    <form id="model-settings-form" class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="model-settings-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">MODEL CONFIGURATION</p>
+      <h2>配置大模型与检索</h2>
+      <p>配置会保存在当前工作区，API Key 加密存储。个人工作区也可以配置。</p>
+      <label>服务商预设
+        <select id="model-provider">
+          <option value="custom">自定义 OpenAI-compatible</option>
+          <option value="openai">OpenAI</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="qwen">通义千问兼容模式</option>
+          <option value="moonshot">Moonshot</option>
+          <option value="siliconflow">硅基流动</option>
+        </select>
+      </label>
+      <div class="model-settings-grid">
+        <label>回答模型 Base URL
+          <input id="model-settings-llm-url" placeholder="https://api.example.com/v1">
+        </label>
+        <label>回答模型名称
+          <input id="model-settings-llm-name" placeholder="model-name">
+        </label>
+        <label class="span-2">回答模型 API Key
+          <input id="model-settings-llm-key" type="password" placeholder="留空表示保留已有密钥">
+        </label>
+        <label class="inline-check span-2"><input id="model-settings-clear-llm" type="checkbox"> 清除已有回答模型密钥</label>
+        <label>Embedding Base URL（可选）
+          <input id="model-settings-embedding-url" placeholder="https://api.example.com/v1">
+        </label>
+        <label>Embedding 模型（可选）
+          <input id="model-settings-embedding-name" placeholder="embedding-model">
+        </label>
+        <label class="span-2">Embedding API Key（可选）
+          <input id="model-settings-embedding-key" type="password" placeholder="留空表示保留已有密钥">
+        </label>
+        <label class="inline-check span-2"><input id="model-settings-clear-embedding" type="checkbox"> 清除已有 Embedding 密钥</label>
+      </div>
+      <p id="model-settings-error" class="form-error" role="alert" hidden></p>
+      <div class="model-settings-actions">
+        <button id="test-model-settings" class="button button-secondary" type="button">测试连接</button>
+        <button class="button button-primary" type="submit">保存模型配置</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="note-dialog" class="modal">
+    <form id="note-form" class="modal-card">
+      <button class="modal-close" type="button" data-close-dialog="note-dialog" aria-label="关闭">×</button>
+      <p class="eyebrow">SAVE ANSWER TO NOTE</p>
+      <h2>保存到我的笔记</h2>
+      <p>为这条模型回答命名，保存后内容和添加时间会显示在“我的笔记”中。</p>
+      <label>笔记标题
+        <input id="note-title" maxlength="120" placeholder="例如：RAG 核心流程" required>
+      </label>
+      <p id="note-error" class="form-error" role="alert" hidden></p>
+      <button class="button button-primary button-wide" type="submit">保存笔记</button>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
+
