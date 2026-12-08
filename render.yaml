@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: zhihui-knowledgehub
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: master
+    autoDeploy: true
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATA_DIR
+        value: /tmp/zhihui-data
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUSTED_PROXY_HEADERS
+        value: "true"
+      - key: COLLAB_ENABLED
+        value: "false"
+      - key: COLLAB_TRANSPORT
+        value: http
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "false"
+      - key: MAX_UPLOAD_MB
+        value: "50"
+      - key: OCR_BACKEND
+        value: tesseract
+      - key: OCR_LANGUAGE
+        value: chi_sim+eng
+      - key: SEVEN_ZIP_PATH
+        value: /usr/bin/7z
+      - key: DATABASE_URL
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: COLLAB_SECRET
+        generateValue: true
+      - key: MODEL_ENCRYPTION_KEY
+        generateValue: true

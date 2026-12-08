@@ -58,6 +58,8 @@ def settings(tmp_path: Path) -> Settings:
         sms_api_key="",
         phone_code_ttl_seconds=300,
         trusted_proxy_headers=False,
+        max_upload_bytes=100 * 1024 * 1024,
+        model_encryption_key="test-model-encryption-key",
     )
 
 

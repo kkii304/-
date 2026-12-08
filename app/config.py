@@ -75,6 +75,8 @@ class Settings:
     sms_api_key: str
     phone_code_ttl_seconds: int
     trusted_proxy_headers: bool
+    max_upload_bytes: int
+    model_encryption_key: str
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -114,9 +116,11 @@ class Settings:
             collab_transport=os.getenv("COLLAB_TRANSPORT", "websocket").strip().lower(),
             collab_secret=os.getenv("COLLAB_SECRET", "").strip()
             or secrets.token_urlsafe(32),
-            app_public_url=os.getenv(
-                "APP_PUBLIC_URL", "http://127.0.0.1:8000"
-            ).strip().rstrip("/"),
+            app_public_url=(
+                os.getenv("APP_PUBLIC_URL", "").strip()
+                or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+                or "http://127.0.0.1:8000"
+            ).rstrip("/"),
             require_email_verification=_env_bool(
                 "REQUIRE_EMAIL_VERIFICATION", False
             ),
@@ -130,6 +134,10 @@ class Settings:
             sms_api_key=os.getenv("SMS_API_KEY", "").strip(),
             phone_code_ttl_seconds=int(os.getenv("PHONE_CODE_TTL_SECONDS", "300")),
             trusted_proxy_headers=_env_bool("TRUSTED_PROXY_HEADERS", False),
+            max_upload_bytes=int(
+                float(os.getenv("MAX_UPLOAD_MB", "100")) * 1024 * 1024
+            ),
+            model_encryption_key=os.getenv("MODEL_ENCRYPTION_KEY", "").strip(),
         )
 
     def ensure_directories(self) -> None:

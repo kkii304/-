@@ -195,6 +195,10 @@ function switchAuthTab(tab) {
 
 async function loadInitialData() {
   state.config = await api("/api/config");
+  if (state.config?.max_upload_mb) {
+    $("#upload-limit-note").textContent =
+      `支持 PDF、Word、PPT、Excel、CSV、TXT、Markdown、图片、ZIP/7Z/RAR · 单文件最大 ${state.config.max_upload_mb} MB`;
+  }
   try {
     const me = await api("/api/auth/me");
     state.user = me.user;

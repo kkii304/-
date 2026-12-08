@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +13,11 @@ from .db import Database
 
 
 def _fernet(settings: Settings) -> Fernet:
+    if settings.model_encryption_key:
+        digest = hashlib.sha256(
+            settings.model_encryption_key.encode("utf-8")
+        ).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))
     path = settings.data_dir / ".model_secret"
     if path.exists():
         key = path.read_bytes()

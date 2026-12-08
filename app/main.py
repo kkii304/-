@@ -494,6 +494,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "supported_extensions": list(ALL_UPLOAD_LIMITS),
             "archive_extensions": list(ARCHIVE_LIMITS),
             "email_verification_required": active_settings.require_email_verification,
+            "max_upload_mb": max(1, active_settings.max_upload_bytes // (1024 * 1024)),
         }
 
     def issue_email_verification(user_id: str, email: str) -> str:
@@ -1337,7 +1338,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if ext not in ALL_UPLOAD_LIMITS:
             supported = "、".join(sorted(ALL_UPLOAD_LIMITS))
             raise HTTPException(status_code=415, detail=f"暂不支持该格式。当前支持：{supported}")
-        limit = ALL_UPLOAD_LIMITS[ext]
+        limit = min(ALL_UPLOAD_LIMITS[ext], active_settings.max_upload_bytes)
         upload_id = new_id()
         kb_dir = active_settings.upload_dir / kb_id
         kb_dir.mkdir(parents=True, exist_ok=True)
