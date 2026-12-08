@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+import io
+import urllib.error
+from dataclasses import replace
+
+import pytest
+
+from app.llm import LlmUnavailable, generate_with_llm
+
+
+def test_provider_errors_redact_api_keys(settings, monkeypatch):
+    secret = "super-secret-key"
+    configured = replace(
+        settings,
+        llm_base_url="https://llm.example.com/v1",
+        llm_model="test-model",
+        llm_api_key=secret,
+    )
+
+    def fail(*args, **kwargs):
+        raise urllib.error.HTTPError(
+            "https://llm.example.com/v1/chat/completions",
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(
+                (
+                    f"invalid key {secret}; "
+                    "Authorization: Bearer sk-abcdefgh12345678"
+                ).encode()
+            ),
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    with pytest.raises(LlmUnavailable) as exc_info:
+        generate_with_llm(
+            settings=configured,
+            question="test",
+            evidence=[
+                {
+                    "document_name": "test.txt",
+                    "location": "全文",
+                    "text": "evidence",
+                }
+            ],
+        )
+    message = str(exc_info.value)
+    assert secret not in message
+    assert "sk-abcdefgh12345678" not in message
+    assert "[REDACTED]" in message

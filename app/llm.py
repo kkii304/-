@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -34,6 +35,23 @@ class LlmUnavailable(RuntimeError):
     pass
 
 
+def redact_secret(value: str, secret: str) -> str:
+    redacted = value
+    if secret:
+        redacted = redacted.replace(secret, "[REDACTED]")
+    redacted = re.sub(
+        r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+",
+        "Bearer [REDACTED]",
+        redacted,
+    )
+    redacted = re.sub(
+        r"\bsk-[A-Za-z0-9_-]{8,}\b",
+        "sk-[REDACTED]",
+        redacted,
+    )
+    return redacted
+
+
 def llm_configured(settings: Settings) -> bool:
     return bool(settings.llm_api_key and settings.llm_model and settings.llm_base_url)
 
@@ -64,9 +82,16 @@ def generate_with_llm(
             data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:500]
-        raise LlmUnavailable(f"模型服务返回错误 {exc.code}: {body}") from exc
+        raise LlmUnavailable(
+            redact_secret(
+                f"模型服务返回错误 {exc.code}: {body}",
+                settings.llm_api_key,
+            )
+        ) from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise LlmUnavailable(f"模型服务暂不可用：{exc}") from exc
+        raise LlmUnavailable(
+            redact_secret(f"模型服务暂不可用：{exc}", settings.llm_api_key)
+        ) from exc
 
     try:
         content = data["choices"][0]["message"]["content"]
@@ -143,5 +168,10 @@ async def stream_with_llm(
                     if delta:
                         yield delta
     except (httpx.HTTPError, TimeoutError) as exc:
-        raise LlmUnavailable(f"流式模型服务不可用：{exc}") from exc
+        raise LlmUnavailable(
+            redact_secret(
+                f"流式模型服务不可用：{exc}",
+                settings.llm_api_key,
+            )
+        ) from exc
 
