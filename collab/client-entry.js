@@ -5,6 +5,15 @@ function apiUrl(path) {
   return window.KnowledgeHubConfig?.apiUrl(path) || path;
 }
 
+function authHeaders() {
+  try {
+    const token = window.localStorage.getItem("zhihui_session_token");
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 function createWebsocketConnection({
   url,
   pageId,
@@ -110,6 +119,7 @@ function createHttpConnection({
     try {
       const response = await fetch(apiUrl(`/api/collab-pages/${pageId}/http-state`), {
         credentials: "include",
+        headers: authHeaders(),
         cache: "no-store",
       });
       if (!response.ok) throw new Error(`HTTP collaboration ${response.status}`);
@@ -128,7 +138,7 @@ function createHttpConnection({
         const response = await fetch(apiUrl(`/api/collab-pages/${pageId}/http-updates`), {
           method: "POST",
           credentials: "include",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...authHeaders() },
           body: JSON.stringify({ update: bytesToBase64(update) }),
         });
         if (!response.ok) throw new Error(`HTTP collaboration ${response.status}`);

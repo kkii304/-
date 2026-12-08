@@ -617,6 +617,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "user": public_user(stored_user) if not active_settings.require_email_verification else None,
             "verification_required": active_settings.require_email_verification,
             "delivery": delivery,
+            "session_token": (
+                raw_token if not active_settings.require_email_verification else None
+            ),
         }
 
     @app.post("/api/auth/login")
@@ -641,7 +644,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             resource_id=user["id"],
             metadata={"ip": request.client.host if request.client else None},
         )
-        return {"user": public_user(user)}
+        return {"user": public_user(user), "session_token": raw_token}
 
     @app.post("/api/auth/logout")
     def logout(request: Request, response: Response):
@@ -779,7 +782,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             resource_type="user",
             resource_id=user["id"],
         )
-        return {"user": public_user(user)}
+        return {"user": public_user(user), "session_token": raw_token}
 
     @app.post("/api/auth/password/reset/request")
     def request_password_reset(payload: EmailRequest):

@@ -37,9 +37,19 @@ def test_allowed_origin_can_use_credentials(settings: Settings) -> None:
         )
         assert response.status_code == 201
         assert response.headers["access-control-allow-origin"] == origin
+        token = response.json()["session_token"]
+        assert token
         cookie = response.headers["set-cookie"].lower()
         assert "samesite=none" in cookie
         assert "secure" in cookie
+
+        client.cookies.clear()
+        me = client.get(
+            "/api/auth/me",
+            headers={"Origin": origin, "Authorization": f"Bearer {token}"},
+        )
+        assert me.status_code == 200
+        assert me.json()["user"]["email"] == "pages@example.com"
 
 
 def test_disallowed_origin_cannot_change_data(settings: Settings) -> None:
