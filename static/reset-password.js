@@ -2,6 +2,7 @@ const token = new URLSearchParams(window.location.search).get("token");
 const form = document.querySelector("#reset-form");
 const error = document.querySelector("#reset-error");
 const success = document.querySelector("#reset-success");
+const apiUrl = (path) => window.KnowledgeHubConfig?.apiUrl(path) || path;
 
 if (!token) {
   error.textContent = "重置链接缺少令牌，请重新申请。";
@@ -19,8 +20,9 @@ form.addEventListener("submit", async (event) => {
     error.hidden = false;
     return;
   }
-  const response = await fetch("/api/auth/password/reset", {
+  const response = await fetch(apiUrl("/api/auth/password/reset"), {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, password }),
   });

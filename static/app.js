@@ -48,6 +48,10 @@ const MODEL_PRESETS = {
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
+function apiUrl(path) {
+  return window.KnowledgeHubConfig?.apiUrl(path) || path;
+}
+
 function escapeHtml(value = "") {
   return String(value)
     .replaceAll("&", "&amp;")
@@ -137,8 +141,8 @@ function toast(message, isError = false) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    credentials: "same-origin",
+  const response = await fetch(apiUrl(path), {
+    credentials: "include",
     ...options,
     headers: {
       ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
@@ -1214,9 +1218,9 @@ async function openTopic(topicId) {
                     document.size_bytes,
                   )}</small>
                 </div>
-                <a class="button button-secondary" href="/api/documents/${escapeHtml(
-                  document.id,
-                )}/content" target="_blank" rel="noopener">查看原文</a>
+                <a class="button button-secondary" href="${apiUrl(
+                  `/api/documents/${escapeHtml(document.id)}/content`,
+                )}" target="_blank" rel="noopener">查看原文</a>
               </article>`,
           )
           .join("")
@@ -1388,7 +1392,10 @@ function uploadOne(file) {
     const xhr = new XMLHttpRequest();
     const form = new FormData();
     form.append("file", file);
-    xhr.open("POST", `/api/knowledge-bases/${state.selectedKb.id}/documents`);
+    xhr.open(
+      "POST",
+      apiUrl(`/api/knowledge-bases/${state.selectedKb.id}/documents`),
+    );
     xhr.withCredentials = true;
     xhr.upload.addEventListener("progress", (event) => {
       if (!event.lengthComputable) return;
@@ -1540,10 +1547,10 @@ async function askQuestion(question) {
     addUserMessage(question.trim());
     addStreamingMessage();
     const response = await fetch(
-      `/api/conversations/${state.conversationId}/messages/stream`,
+      apiUrl(`/api/conversations/${state.conversationId}/messages/stream`),
       {
         method: "POST",
-        credentials: "same-origin",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: question.trim(), top_k: 8 }),
       },
@@ -1603,8 +1610,10 @@ function openCitation(button) {
   $("#citation-location").textContent = button.dataset.citationLocation;
   $("#citation-text").textContent = button.dataset.citationText;
   const documentId = button.dataset.citationDocument;
-  $("#open-source-link").href = `/api/documents/${documentId}/content`;
-  $("#download-source-link").href = `/api/documents/${documentId}/content?download=true`;
+  $("#open-source-link").href = apiUrl(`/api/documents/${documentId}/content`);
+  $("#download-source-link").href = apiUrl(
+    `/api/documents/${documentId}/content?download=true`,
+  );
   $("#citation-dialog").showModal();
 }
 

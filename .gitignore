@@ -18,6 +18,8 @@ tools/ocr-test.png
 tools/caddy.exe
 tools/cloudflared.exe
 .public-run/
+.pages-build/
+.pages-worktree/
 desktop/release/
 desktop/.package-app/
 

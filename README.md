@@ -113,6 +113,8 @@ start.cmd
 
 Hugging Face Spaces 免费 Docker 部署见
 [Hugging Face Spaces 部署指南](docs/HUGGINGFACE_DEPLOYMENT.md:1)。
+独立 GitHub Pages 前端部署见
+[GitHub Pages 部署指南](docs/GITHUB_PAGES_DEPLOYMENT.md:1)。
 
 Windows 本机快速生成公网 HTTPS 地址：
 

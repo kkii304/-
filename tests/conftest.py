@@ -27,6 +27,8 @@ def settings(tmp_path: Path) -> Settings:
         s3_secret_access_key="",
         upload_dir=data_dir / "uploads",
         cookie_secure=False,
+        cookie_samesite="lax",
+        cors_allow_origins=(),
         session_ttl_hours=1,
         llm_base_url="http://127.0.0.1:9/v1",
         llm_api_key="",

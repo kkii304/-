@@ -1,6 +1,10 @@
 import * as Y from "yjs";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 
+function apiUrl(path) {
+  return window.KnowledgeHubConfig?.apiUrl(path) || path;
+}
+
 function createWebsocketConnection({
   url,
   pageId,
@@ -104,8 +108,8 @@ function createHttpConnection({
   async function poll() {
     if (destroyed) return;
     try {
-      const response = await fetch(`/api/collab-pages/${pageId}/http-state`, {
-        credentials: "same-origin",
+      const response = await fetch(apiUrl(`/api/collab-pages/${pageId}/http-state`), {
+        credentials: "include",
         cache: "no-store",
       });
       if (!response.ok) throw new Error(`HTTP collaboration ${response.status}`);
@@ -121,9 +125,9 @@ function createHttpConnection({
     try {
       while (queue.length && !destroyed) {
         const update = queue.shift();
-        const response = await fetch(`/api/collab-pages/${pageId}/http-updates`, {
+        const response = await fetch(apiUrl(`/api/collab-pages/${pageId}/http-updates`), {
           method: "POST",
-          credentials: "same-origin",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ update: bytesToBase64(update) }),
         });

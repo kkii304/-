@@ -19,6 +19,7 @@ from urllib.parse import quote, urlparse
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
 from starlette.background import BackgroundTask
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -269,7 +270,7 @@ def set_session_cookie(response, raw_token: str, settings: Settings) -> None:
         max_age=settings.session_ttl_hours * 3600,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="lax",
+        samesite=settings.cookie_samesite,
         path="/",
     )
 
@@ -368,6 +369,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
         lifespan=lifespan,
     )
+    if active_settings.cors_allow_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(active_settings.cors_allow_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
     app.state.settings = active_settings
     app.state.db = database
     rate_limiter = SlidingWindowLimiter()
@@ -377,6 +386,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
+        origin = request.headers.get("origin", "").rstrip("/")
+        if (
+            origin
+            and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and active_settings.cors_allow_origins
+        ):
+            request_origin = (
+                f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+            )
+            allowed_origins = {
+                *active_settings.cors_allow_origins,
+                active_settings.app_public_url.rstrip("/"),
+                request_origin,
+            }
+            if origin not in allowed_origins:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "请求来源未获授权"},
+                )
         if request.method == "POST":
             path = request.url.path
             limit_rule = None
@@ -420,7 +448,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             parsed = urlparse(active_settings.collab_ws_url)
             if parsed.scheme and parsed.netloc:
                 collab_origins.add(f"{parsed.scheme}://{parsed.netloc}")
-        connect_sources = " ".join(["'self'", *sorted(collab_origins)])
+        connect_sources = " ".join(
+            [
+                "'self'",
+                *active_settings.cors_allow_origins,
+                *sorted(collab_origins),
+            ]
+        )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"

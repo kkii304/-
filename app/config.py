@@ -35,6 +35,14 @@ def _space_public_url() -> str:
     return host if "://" in host else f"https://{host}"
 
 
+def _env_csv(name: str) -> tuple[str, ...]:
+    return tuple(
+        value.strip().rstrip("/")
+        for value in os.getenv(name, "").split(",")
+        if value.strip()
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str
@@ -51,6 +59,8 @@ class Settings:
     s3_secret_access_key: str
     upload_dir: Path
     cookie_secure: bool
+    cookie_samesite: str
+    cors_allow_origins: tuple[str, ...]
     session_ttl_hours: int
     llm_base_url: str
     llm_api_key: str
@@ -103,6 +113,8 @@ class Settings:
             s3_secret_access_key=os.getenv("S3_SECRET_ACCESS_KEY", "").strip(),
             upload_dir=data_dir / "uploads",
             cookie_secure=_env_bool("COOKIE_SECURE", False),
+            cookie_samesite=os.getenv("COOKIE_SAMESITE", "lax").strip().lower(),
+            cors_allow_origins=_env_csv("CORS_ALLOW_ORIGINS"),
             session_ttl_hours=int(os.getenv("SESSION_TTL_HOURS", "168")),
             llm_base_url=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
             llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
@@ -158,6 +170,15 @@ class Settings:
         problems = []
         if not self.cookie_secure:
             problems.append("COOKIE_SECURE must be true")
+        if self.cookie_samesite not in {"lax", "strict", "none"}:
+            problems.append("COOKIE_SAMESITE must be lax, strict, or none")
+        if self.cookie_samesite == "none" and not self.cookie_secure:
+            problems.append("COOKIE_SAMESITE=none requires COOKIE_SECURE=true")
+        if any(
+            not origin.startswith("https://")
+            for origin in self.cors_allow_origins
+        ):
+            problems.append("CORS_ALLOW_ORIGINS entries must use https://")
         if not self.app_public_url.startswith("https://"):
             problems.append("APP_PUBLIC_URL must use https://")
         if len(self.collab_secret) < 32:
