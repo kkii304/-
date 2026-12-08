@@ -1,3 +1,13 @@
+---
+title: Zhihui KnowledgeHub
+emoji: 📚
+colorFrom: indigo
+colorTo: blue
+sdk: docker
+app_port: 8000
+pinned: false
+---
+
 # 知汇 KnowledgeHub
 
 面向个人与小团队的私有 RAG 知识库。当前版本具备 Web、Electron 桌面端、多人协作、管理员权限和公网部署能力，采用 Python FastAPI + 原生 Web 前端，并通过 Docker/Caddy 或本机隧道发布。
@@ -100,6 +110,9 @@ start.cmd
 当前电脑已将 Node 协同依赖和 Electron 依赖安装到项目内。
 
 ## 公网部署
+
+Hugging Face Spaces 免费 Docker 部署见
+[Hugging Face Spaces 部署指南](docs/HUGGINGFACE_DEPLOYMENT.md:1)。
 
 Windows 本机快速生成公网 HTTPS 地址：
 

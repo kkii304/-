@@ -28,6 +28,13 @@ def _env_path(name: str, default: Path) -> Path:
     return path if path.is_absolute() else (BASE_DIR / path).resolve()
 
 
+def _space_public_url() -> str:
+    host = os.getenv("SPACE_HOST", "").strip().rstrip("/")
+    if not host:
+        return ""
+    return host if "://" in host else f"https://{host}"
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str
@@ -119,6 +126,7 @@ class Settings:
             app_public_url=(
                 os.getenv("APP_PUBLIC_URL", "").strip()
                 or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+                or _space_public_url()
                 or "http://127.0.0.1:8000"
             ).rstrip("/"),
             require_email_verification=_env_bool(
