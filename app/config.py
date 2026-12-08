@@ -98,6 +98,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         data_dir = _env_path("DATA_DIR", BASE_DIR / "data")
+        use_local_data = _env_bool("USE_LOCAL_DATA", False)
         return cls(
             app_name=os.getenv("APP_NAME", "知汇 KnowledgeHub"),
             app_env=os.getenv("APP_ENV", "development"),
@@ -105,12 +106,28 @@ class Settings:
             port=int(os.getenv("PORT", "8000")),
             data_dir=data_dir,
             db_path=data_dir / "zhihui.db",
-            database_url=os.getenv("DATABASE_URL", "").strip(),
-            s3_bucket=os.getenv("S3_BUCKET", "").strip(),
-            s3_endpoint_url=os.getenv("S3_ENDPOINT_URL", "").strip(),
-            s3_region=os.getenv("S3_REGION", "auto").strip(),
-            s3_access_key_id=os.getenv("S3_ACCESS_KEY_ID", "").strip(),
-            s3_secret_access_key=os.getenv("S3_SECRET_ACCESS_KEY", "").strip(),
+            database_url=(
+                "" if use_local_data else os.getenv("DATABASE_URL", "").strip()
+            ),
+            s3_bucket=(
+                "" if use_local_data else os.getenv("S3_BUCKET", "").strip()
+            ),
+            s3_endpoint_url=(
+                "" if use_local_data else os.getenv("S3_ENDPOINT_URL", "").strip()
+            ),
+            s3_region=(
+                "auto"
+                if use_local_data
+                else os.getenv("S3_REGION", "auto").strip()
+            ),
+            s3_access_key_id=(
+                "" if use_local_data else os.getenv("S3_ACCESS_KEY_ID", "").strip()
+            ),
+            s3_secret_access_key=(
+                ""
+                if use_local_data
+                else os.getenv("S3_SECRET_ACCESS_KEY", "").strip()
+            ),
             upload_dir=data_dir / "uploads",
             cookie_secure=_env_bool("COOKIE_SECURE", False),
             cookie_samesite=os.getenv("COOKIE_SAMESITE", "lax").strip().lower(),

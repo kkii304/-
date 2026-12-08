@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory = $true)]
   [string]$PublicUrl,
-  [string]$PageOrigin = "https://kkii304.github.io"
+  [string]$PageOrigin = "https://kkii304.github.io",
+  [switch]$UseLocalData
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,6 +29,16 @@ $env:COOKIE_SAMESITE = "none"
 $env:CORS_ALLOW_ORIGINS = $PageOrigin.TrimEnd("/")
 $env:TRUSTED_PROXY_HEADERS = "true"
 $env:COLLAB_TRANSPORT = "http"
+if ($UseLocalData) {
+  $localData = Join-Path $root "local-data"
+  if (-not (Test-Path -LiteralPath (Join-Path $localData "zhihui.db"))) {
+    throw "Missing migrated local database: $localData\zhihui.db"
+  }
+  $env:USE_LOCAL_DATA = "true"
+  $env:DATA_DIR = $localData
+} else {
+  Remove-Item Env:\USE_LOCAL_DATA -ErrorAction SilentlyContinue
+}
 
 $process = Start-Process `
   -FilePath $python `

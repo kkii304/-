@@ -1,5 +1,6 @@
 .env
 .env.public
+.env.migration
 .venv/
 __pycache__/
 *.py[cod]
@@ -20,6 +21,8 @@ tools/cloudflared.exe
 .public-run/
 .pages-build/
 .pages-worktree/
+local-data/
+.local-data-migrating-*/
 desktop/release/
 desktop/.package-app/
 

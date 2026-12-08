@@ -116,6 +116,9 @@ Hugging Face Spaces 免费 Docker 部署见
 独立 GitHub Pages 前端部署见
 [GitHub Pages 部署指南](docs/GITHUB_PAGES_DEPLOYMENT.md:1)。
 
+本地 SQLite 与文件存储、Supabase 数据迁移见
+[本地数据库指南](docs/LOCAL_DATABASE.md:1)。
+
 Windows 本机快速生成公网 HTTPS 地址：
 
 ```powershell
