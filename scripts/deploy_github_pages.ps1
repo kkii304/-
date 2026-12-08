@@ -97,7 +97,7 @@ git -C $worktreeDir add -A
 $changes = git -C $worktreeDir status --porcelain
 if ($changes) {
   git -C $worktreeDir commit -m "deploy: publish GitHub Pages frontend"
-  git -C $worktreeDir push -u $Remote $Branch
+  git -c http.version=HTTP/1.1 -C $worktreeDir push -u $Remote $Branch
 } else {
   Write-Host "GitHub Pages branch is already current."
 }
