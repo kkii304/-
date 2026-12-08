@@ -31,6 +31,8 @@ const state = {
   refreshTimer: null,
 };
 
+const AUTH_TOKEN_KEY = "zhihui_session_token";
+
 const MODEL_PRESETS = {
   openai: { url: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
   deepseek: { url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
@@ -50,6 +52,28 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 function apiUrl(path) {
   return window.KnowledgeHubConfig?.apiUrl(path) || path;
+}
+
+function sessionToken() {
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setSessionToken(token) {
+  try {
+    if (token) window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+    else window.localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // Private or restricted browser storage falls back to same-site cookies.
+  }
+}
+
+function authHeaders() {
+  const token = sessionToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 function escapeHtml(value = "") {
@@ -141,10 +165,12 @@ function toast(message, isError = false) {
 }
 
 async function api(path, options = {}) {
+  const token = sessionToken();
   const response = await fetch(apiUrl(path), {
     credentials: "include",
     ...options,
     headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
       ...(options.headers || {}),
     },
@@ -153,6 +179,7 @@ async function api(path, options = {}) {
   const data = contentType.includes("application/json") ? await response.json() : null;
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      setSessionToken("");
       showAuth();
     }
     const message = data?.detail || `请求失败（${response.status}）`;
@@ -1218,9 +1245,9 @@ async function openTopic(topicId) {
                     document.size_bytes,
                   )}</small>
                 </div>
-                <a class="button button-secondary" href="${apiUrl(
-                  `/api/documents/${escapeHtml(document.id)}/content`,
-                )}" target="_blank" rel="noopener">查看原文</a>
+                <a class="button button-secondary document-open-link" href="#" data-document-id="${escapeHtml(
+                  document.id,
+                )}">查看原文</a>
               </article>`,
           )
           .join("")
@@ -1397,6 +1424,8 @@ function uploadOne(file) {
       apiUrl(`/api/knowledge-bases/${state.selectedKb.id}/documents`),
     );
     xhr.withCredentials = true;
+    const token = sessionToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.addEventListener("progress", (event) => {
       if (!event.lengthComputable) return;
       const percent = Math.round((event.loaded / event.total) * 100);
@@ -1551,7 +1580,10 @@ async function askQuestion(question) {
       {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(),
+        },
         body: JSON.stringify({ question: question.trim(), top_k: 8 }),
       },
     );
@@ -1605,15 +1637,46 @@ async function askQuestion(question) {
   }
 }
 
+async function openDocument(documentId, download = false) {
+  const tab = download ? null : window.open("about:blank", "_blank");
+  try {
+    const response = await fetch(
+      apiUrl(
+        `/api/documents/${encodeURIComponent(documentId)}/content${
+          download ? "?download=true" : ""
+        }`,
+      ),
+      { credentials: "include", headers: authHeaders() },
+    );
+    if (!response.ok) throw new Error(`打开文件失败（${response.status}）`);
+    const blob = await response.blob();
+    const objectUrl = URL.createObjectURL(blob);
+    if (download) {
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = "document";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+    } else if (tab) {
+      tab.location.href = objectUrl;
+    } else {
+      window.open(objectUrl, "_blank", "noopener");
+    }
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+  } catch (error) {
+    if (tab) tab.close();
+    toast(error.message, true);
+  }
+}
+
 function openCitation(button) {
   $("#citation-title").textContent = button.dataset.citationTitle;
   $("#citation-location").textContent = button.dataset.citationLocation;
   $("#citation-text").textContent = button.dataset.citationText;
   const documentId = button.dataset.citationDocument;
-  $("#open-source-link").href = apiUrl(`/api/documents/${documentId}/content`);
-  $("#download-source-link").href = apiUrl(
-    `/api/documents/${documentId}/content?download=true`,
-  );
+  $("#open-source-link").dataset.documentId = documentId;
+  $("#download-source-link").dataset.documentId = documentId;
   $("#citation-dialog").showModal();
 }
 
@@ -2064,6 +2127,7 @@ async function login(event, mode) {
       error.hidden = false;
       return;
     }
+    setSessionToken(result.session_token);
     await loadInitialData();
   } catch (err) {
     error.textContent = err.message;
@@ -2113,7 +2177,7 @@ async function verifyPhone(event) {
   const button = $("#phone-form button[type=submit]");
   button.disabled = true;
   try {
-    await api("/api/auth/phone/verify", {
+    const result = await api("/api/auth/phone/verify", {
       method: "POST",
       body: JSON.stringify({
         phone: $("#phone-number").value,
@@ -2121,6 +2185,7 @@ async function verifyPhone(event) {
         purpose: "login",
       }),
     });
+    setSessionToken(result.session_token);
     await loadInitialData();
   } catch (err) {
     error.textContent = err.message;
@@ -2152,8 +2217,12 @@ function bindEvents() {
     }
   });
   $("#logout-button").addEventListener("click", async () => {
-    await api("/api/auth/logout", { method: "POST" });
-    showAuth();
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } finally {
+      setSessionToken("");
+      showAuth();
+    }
   });
   $("#delete-account-button").addEventListener("click", async () => {
     const confirmation = window.prompt(
@@ -2165,6 +2234,7 @@ function bindEvents() {
         method: "DELETE",
         body: JSON.stringify({ confirmation }),
       });
+      setSessionToken("");
       state.user = null;
       state.workspaces = [];
       state.selectedWorkspace = null;
@@ -2475,6 +2545,20 @@ function bindEvents() {
     }
     const noteButton = event.target.closest("[data-note-message-id]");
     if (noteButton) openNoteDialog(noteButton.dataset.noteMessageId);
+  });
+  $("#open-source-link").addEventListener("click", (event) => {
+    event.preventDefault();
+    openDocument(event.currentTarget.dataset.documentId);
+  });
+  $("#download-source-link").addEventListener("click", (event) => {
+    event.preventDefault();
+    openDocument(event.currentTarget.dataset.documentId, true);
+  });
+  $("#topic-dialog-documents").addEventListener("click", (event) => {
+    const link = event.target.closest(".document-open-link");
+    if (!link) return;
+    event.preventDefault();
+    openDocument(link.dataset.documentId);
   });
   $$("[data-close-dialog]").forEach((button) => {
     button.addEventListener("click", () => $(`#${button.dataset.closeDialog}`).close());

@@ -3,6 +3,17 @@ const token = params.get("token");
 const message = document.querySelector("#invite-message");
 const action = document.querySelector("#invite-action");
 const apiUrl = (path) => window.KnowledgeHubConfig?.apiUrl(path) || path;
+const authToken = () => {
+  try {
+    return window.localStorage.getItem("zhihui_session_token") || "";
+  } catch {
+    return "";
+  }
+};
+const authHeaders = () => {
+  const token = authToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+};
 
 async function acceptInvitation() {
   if (!token) {
@@ -11,7 +22,10 @@ async function acceptInvitation() {
     return;
   }
   action.href = `/?invite_token=${encodeURIComponent(token)}`;
-  const me = await fetch(apiUrl("/api/auth/me"), { credentials: "include" });
+  const me = await fetch(apiUrl("/api/auth/me"), {
+    credentials: "include",
+    headers: authHeaders(),
+  });
   if (!me.ok) {
     message.textContent = "请先使用受邀邮箱登录或注册，登录后会自动接受邀请。";
     action.textContent = "登录或注册";
@@ -20,7 +34,7 @@ async function acceptInvitation() {
   const response = await fetch(apiUrl("/api/invitations/accept"), {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...authHeaders() },
     body: JSON.stringify({ token }),
   });
   const result = await response.json().catch(() => ({}));
