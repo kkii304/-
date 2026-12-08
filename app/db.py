@@ -342,6 +342,10 @@ def translate_postgres_sql(sql: str) -> str:
         "GROUP_CONCAT(c.text, '\n')",
         "string_agg(c.text, E'\\n')",
     )
+    translated = translated.replace(
+        "CASE WHEN %s THEN",
+        "CASE WHEN %s::boolean THEN",
+    )
     if translated.lstrip().upper().startswith("INSERT OR IGNORE INTO"):
         translated = translated.replace("INSERT OR IGNORE INTO", "INSERT INTO", 1)
         translated = translated.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
@@ -356,7 +360,9 @@ class PostgresConnection:
         return self.raw.execute(translate_postgres_sql(sql), params)
 
     def executemany(self, sql: str, params_seq):
-        return self.raw.executemany(translate_postgres_sql(sql), params_seq)
+        cursor = self.raw.cursor()
+        cursor.executemany(translate_postgres_sql(sql), params_seq)
+        return cursor
 
     def executescript(self, script: str):
         cursor = self.raw.cursor()
@@ -2068,7 +2074,7 @@ class Database:
                     unit_count,
                     len(chunk_list),
                     json.dumps(warnings or [], ensure_ascii=False),
-                    1 if logical_key is not None else 0,
+                    logical_key is not None,
                     document_id,
                 ),
             )
