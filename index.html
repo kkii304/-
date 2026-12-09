@@ -6,11 +6,11 @@
   <meta name="theme-color" content="#fefdfc">
   <title>知汇 KnowledgeHub</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./app.css?v=20261209194123">
-  <link rel="stylesheet" href="./steep-theme.css?v=20261209194123">
-  <script src="./runtime-config.js?v=20261209194123"></script>
-  <script src="./collab.js?v=20261209194123" defer></script>
-  <script src="./app.js?v=20261209194123" defer></script>
+  <link rel="stylesheet" href="./app.css?v=20261209224405">
+  <link rel="stylesheet" href="./steep-theme.css?v=20261209224405">
+  <script src="./runtime-config.js?v=20261209224405"></script>
+  <script src="./collab.js?v=20261209224405" defer></script>
+  <script src="./app.js?v=20261209224405" defer></script>
 </head>
 <body>
   <div id="auth-view" class="auth-shell">
@@ -21,6 +21,20 @@
         </span>
         <span>知汇 <small>KnowledgeHub</small></span>
       </a>
+      <div class="gallery-ring" aria-hidden="true">
+        <span style="--i:0"></span>
+        <span style="--i:1"></span>
+        <span style="--i:2"></span>
+        <span style="--i:3"></span>
+        <span style="--i:4"></span>
+        <span style="--i:5"></span>
+        <span style="--i:6"></span>
+        <span style="--i:7"></span>
+        <span style="--i:8"></span>
+        <span style="--i:9"></span>
+        <span style="--i:10"></span>
+        <span style="--i:11"></span>
+      </div>
       <div class="auth-copy">
         <p class="eyebrow">PRIVATE KNOWLEDGE · TRACEABLE ANSWERS</p>
         <h1>把散落的资料，<br>变成可追溯的知识。</h1>
@@ -109,27 +123,53 @@
         </span>
         <span>知汇</span>
       </a>
-      <div class="workspace-switcher">
-        <select id="workspace-select" aria-label="切换工作区"></select>
-        <button id="create-workspace-button" class="icon-button" type="button" aria-label="创建团队工作区">＋</button>
-      </div>
-      <div class="workspace-caption">
-        <span id="workspace-role">个人空间</span>
-        <span class="online-pill"><i></i>在线</span>
-      </div>
-      <div class="sidebar-section-title">
-        <span>我的知识库</span>
-        <button id="new-kb-button" class="icon-button" type="button" aria-label="新建知识库">＋</button>
-      </div>
-      <nav id="kb-list" class="kb-list" aria-label="知识库列表"></nav>
-      <div class="sidebar-section-title">
-        <span>最近会话</span>
-      </div>
-      <div id="conversation-list" class="sidebar-conversation-list"></div>
-      <button id="my-notes-button" class="sidebar-settings-button notes-nav-button" type="button">我的笔记</button>
+      <nav class="app-navigation" aria-label="主导航">
+        <button class="nav-section-button" type="button" data-main-section="workspaces">
+          <span class="nav-glyph">⌂</span>
+          <span class="nav-copy">
+            <strong>工作区</strong>
+            <small id="workspace-nav-summary">个人与团队</small>
+          </span>
+        </button>
+        <div class="nav-section-group">
+          <div class="nav-section-row">
+            <button class="nav-section-button" type="button" data-main-section="knowledge">
+              <span class="nav-glyph">▤</span>
+              <span class="nav-copy">
+                <strong>知识库</strong>
+                <small>我的与团队空间</small>
+              </span>
+            </button>
+            <button id="new-kb-button" class="icon-button nav-add-button" type="button" aria-label="新建知识库">＋</button>
+          </div>
+          <nav id="kb-list" class="kb-list" aria-label="知识库列表"></nav>
+        </div>
+        <button class="nav-section-button" type="button" data-main-section="topics">
+          <span class="nav-glyph">◇</span>
+          <span class="nav-copy">
+            <strong>主题知识卡</strong>
+            <small>系统沉淀的主题</small>
+          </span>
+        </button>
+        <button id="my-notes-button" class="nav-section-button" type="button" data-main-section="notes">
+          <span class="nav-glyph">▥</span>
+          <span class="nav-copy">
+            <strong>我的笔记</strong>
+            <small>收藏与整理</small>
+          </span>
+        </button>
+        <div class="nav-model-section">
+          <button id="model-settings-button" class="nav-section-button" type="button" data-main-section="models">
+            <span class="nav-glyph">⌁</span>
+            <span class="nav-copy">
+              <strong>模型配置</strong>
+              <small>模型与检索设置</small>
+            </span>
+          </button>
+          <div id="llm-status" class="llm-status"></div>
+        </div>
+      </nav>
       <div class="sidebar-spacer"></div>
-      <div id="llm-status" class="llm-status"></div>
-      <button id="model-settings-button" class="sidebar-settings-button" type="button">模型与检索配置</button>
       <div class="user-card">
         <span id="user-avatar" class="avatar">U</span>
         <div>
@@ -151,7 +191,46 @@
         <button id="sidebar-toggle" class="icon-button" type="button" aria-label="打开知识库列表">☰</button>
       </header>
 
-      <section id="empty-state" class="empty-state" hidden>
+      <section id="workspaces-view" class="app-section page-section" hidden>
+        <header class="section-page-head">
+          <div>
+            <p class="eyebrow">WORKSPACES</p>
+            <h1>工作区</h1>
+            <p>个人空间与团队空间彼此独立。进入团队后，可继续管理协作成员、知识库和模型能力。</p>
+          </div>
+          <div class="header-actions">
+            <button id="create-workspace-button" class="button button-primary" type="button">＋ 创建团队工作区</button>
+          </div>
+        </header>
+        <div class="glass-grid workspace-directory">
+          <article class="glass-panel directory-panel">
+            <div class="panel-title-row">
+              <div>
+                <p class="eyebrow">PERSONAL</p>
+                <h2>个人工作区</h2>
+              </div>
+              <span class="status-badge ready">私有</span>
+            </div>
+            <p class="panel-description">只属于你的知识空间，适合课程、项目和个人研究。</p>
+            <div id="personal-workspace-list" class="workspace-card-list"></div>
+          </article>
+          <article class="glass-panel directory-panel">
+            <div class="panel-title-row">
+              <div>
+                <p class="eyebrow">TEAM</p>
+                <h2>团队工作区</h2>
+              </div>
+              <span class="status-badge">协作</span>
+            </div>
+            <p class="panel-description">供团队成员共享知识与协作编辑，可由管理员分配权限。</p>
+            <div id="team-workspace-list" class="workspace-card-list"></div>
+          </article>
+        </div>
+        <select id="workspace-select" hidden aria-label="切换工作区"></select>
+        <span id="workspace-role" hidden>个人空间</span>
+      </section>
+
+      <section id="empty-state" class="app-section empty-state" hidden>
         <div class="empty-mark">＋</div>
         <p class="eyebrow">START HERE</p>
         <h1>创建你的第一个知识库</h1>
@@ -159,7 +238,7 @@
         <button class="button button-primary" type="button" data-open-kb>新建知识库</button>
       </section>
 
-      <section id="kb-workspace" hidden>
+      <section id="kb-workspace" class="app-section" hidden>
         <header class="workspace-header">
           <div>
             <div class="breadcrumb">个人工作区 / <span id="kb-owner">我的知识库</span></div>
@@ -206,13 +285,6 @@
             <div class="progress-copy"><span id="progress-name"></span><span id="progress-percent">0%</span></div>
             <div class="progress-track"><span id="progress-bar"></span></div>
           </div>
-          <div id="topics-section" hidden>
-            <div class="section-heading">
-              <h2>主题知识卡</h2>
-              <span>同名不同格式会自动归组</span>
-            </div>
-            <div id="topic-list" class="topic-grid"></div>
-          </div>
           <div class="section-heading">
             <h2>知识资料</h2>
             <span id="document-list-summary">还没有资料</span>
@@ -258,6 +330,12 @@
               </form>
               <p class="ask-note">答案仅基于当前知识库；未配置模型时返回本地检索摘录。</p>
             </section>
+            <aside class="context-card glass-panel recent-session-card">
+              <p class="eyebrow">RECENT SESSIONS</p>
+              <h3>最近会话</h3>
+              <p>从任意知识库快速回到之前的问答。</p>
+              <div id="conversation-list" class="conversation-list"></div>
+            </aside>
           </div>
         </div>
 
@@ -326,7 +404,57 @@
           </div>
         </div>
       </section>
-      <section id="notes-view" class="notes-view" hidden>
+
+      <section id="topics-view" class="app-section page-section" hidden>
+        <header class="section-page-head">
+          <div>
+            <p class="eyebrow">TOPIC KNOWLEDGE</p>
+            <h1>主题知识卡</h1>
+            <p id="topic-page-description">系统根据当前知识库的资料自动归纳主题，并保留可追溯的资料关系。</p>
+          </div>
+          <button class="button button-secondary" type="button" data-main-section="knowledge">返回知识库</button>
+        </header>
+        <div id="topics-section" class="glass-panel topic-page-panel" hidden>
+          <div class="section-heading">
+            <h2>当前知识库的主题</h2>
+            <span id="topic-page-kb-name">同名不同格式会自动归组</span>
+          </div>
+          <div id="topic-list" class="topic-grid"></div>
+        </div>
+        <div id="topics-empty-state" class="list-empty glass-panel">
+          <strong>还没有主题知识卡</strong>
+          上传并解析资料后，系统会自动归纳主题。
+        </div>
+      </section>
+
+      <section id="models-view" class="app-section page-section" hidden>
+        <header class="section-page-head">
+          <div>
+            <p class="eyebrow">MODEL CONFIGURATION</p>
+            <h1>模型配置</h1>
+            <p>配置当前工作区的回答模型和 Embedding 服务。API Key 只保存在加密配置中。</p>
+          </div>
+          <button id="open-model-settings-page" class="button button-primary" type="button">配置模型与检索</button>
+        </header>
+        <div class="glass-grid model-overview-grid">
+          <article class="glass-panel">
+            <p class="eyebrow">CURRENT WORKSPACE</p>
+            <h2 id="model-page-workspace">尚未选择工作区</h2>
+            <div id="model-page-status" class="model-page-status"></div>
+          </article>
+          <article class="glass-panel">
+            <p class="eyebrow">CAPABILITIES</p>
+            <h2>知识增强能力</h2>
+            <div class="capability-list">
+              <div><strong>回答模型</strong><span>在检索原文后补充上下文完整的回答</span></div>
+              <div><strong>Embedding</strong><span>提升语义检索效果，失败时自动回退本地向量</span></div>
+              <div><strong>OCR</strong><span>识别扫描图片与 PDF 中的中文和英文内容</span></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section id="notes-view" class="app-section notes-view" hidden>
         <div class="notes-view-head">
           <div>
             <p class="eyebrow">MY NOTES</p>
@@ -350,7 +478,7 @@
         <input id="kb-name" name="name" maxlength="80" placeholder="例如：产品经理课程" required>
       </label>
       <label>说明
-        <textarea id="kb-description" name="description" maxlength="500" rows="3" placeholder="这个知识库主要存放什么资料？"></textarea>
+        <textarea id="kb-form-description" name="description" maxlength="500" rows="3" placeholder="这个知识库主要存放什么资料？"></textarea>
       </label>
       <p id="kb-error" class="form-error" role="alert" hidden></p>
       <button class="button button-primary button-wide" type="submit">创建知识库</button>
