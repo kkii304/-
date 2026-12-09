@@ -38,6 +38,31 @@ SUPABASE_SERVICE_ROLE_KEY=仅保存在本机的服务端密钥
 本地模式必须在启动前设置 `USE_LOCAL_DATA=true`，应用会忽略 `.env` 中的
 `DATABASE_URL` 和 S3 配置。
 
+## 自动启动与恢复
+
+安装当前用户的 Windows 启动项：
+
+```powershell
+.\scripts\install_startup.ps1 `
+  -PublicUrl "https://zhihui-kkii304-prod.loca.lt"
+```
+
+启动后会由 `scripts/run_local_stack.ps1`：
+
+- 每 10 秒检查一次本地后端健康状态
+- 后端退出后自动重新启动
+- 检查固定公网域名是否真正可用
+- 拒绝 LocalTunnel 临时分配的随机域名
+- 隧道进程退出或公网健康失败时自动重连
+
+运行日志位于：
+
+```text
+.public-run/local-stack-supervisor.log
+.public-run/localtunnel-supervised.out.log
+.public-run/localtunnel-supervised.err.log
+```
+
 ## 限制
 
 - 电脑关机、休眠或断网时网站不可用。
