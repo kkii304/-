@@ -62,6 +62,12 @@ Get-ChildItem -LiteralPath $buildDir -Filter "*.html" -File | ForEach-Object {
     Replace('href="/static/', 'href="./').
     Replace('src="/static/', 'src="./').
     Replace('href="/"', 'href="./"')
+  $assetVersion = Get-Date -Format "yyyyMMddHHmmss"
+  $content = [regex]::Replace(
+    $content,
+    '\?v=[A-Za-z0-9._-]+',
+    "?v=$assetVersion"
+  )
   Set-Content -LiteralPath $_.FullName -Value $content -Encoding UTF8 -NoNewline
 }
 
