@@ -1,4 +1,4 @@
-﻿window.KNOWLEDGEHUB_API_BASE = 'https://experimental-judge-patent-houses.trycloudflare.com';
+﻿window.KNOWLEDGEHUB_API_BASE = 'https://zhihui-kkii304-2026.loca.lt';
 (() => {
   const rawBase = String(window.KNOWLEDGEHUB_API_BASE || "").trim();
   const apiBase = rawBase.replace(/\/+$/, "");
