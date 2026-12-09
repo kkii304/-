@@ -13,6 +13,8 @@ const state = {
   notes: [],
   noteSourceMessageId: null,
   mainView: "knowledge",
+  mainSection: "knowledge",
+  sectionTimer: null,
   conversationId: null,
   collabPages: [],
   collabConnection: null,
@@ -29,6 +31,7 @@ const state = {
   asking: false,
   pendingJobs: [],
   refreshTimer: null,
+  modelStatus: null,
 };
 
 const AUTH_TOKEN_KEY = "zhihui_session_token";
@@ -192,6 +195,7 @@ function showAuth() {
   state.user = null;
   $("#app-view").hidden = true;
   $("#auth-view").hidden = false;
+  document.body.classList.remove("sidebar-open");
 }
 
 function showApp() {
@@ -204,6 +208,95 @@ function showApp() {
   $("#llm-status").innerHTML = llm
     ? "<b>正在检查工作区模型</b>"
     : "<b>尚未配置模型</b><br>点击下方模型与检索配置";
+}
+
+const MAIN_SECTION_IDS = {
+  workspaces: "workspaces-view",
+  knowledge: "kb-workspace",
+  topics: "topics-view",
+  notes: "notes-view",
+  models: "models-view",
+};
+const MAIN_SECTION_ORDER = ["workspaces", "knowledge", "topics", "notes", "models"];
+
+function setActiveMainNavigation(section) {
+  $$("[data-main-section]").forEach((button) => {
+    const active = button.dataset.mainSection === section;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-current", active ? "page" : "false");
+  });
+}
+
+function showMainSection(section, { animate = true } = {}) {
+  const target =
+    section === "knowledge" && !state.selectedKb
+      ? $("#empty-state")
+      : $(`#${MAIN_SECTION_IDS[section]}`);
+  if (!target) return;
+  const current = $$(".app-section").find(
+    (element) => !element.hidden && element !== target,
+  );
+  const direction =
+    MAIN_SECTION_ORDER.indexOf(section) >=
+    MAIN_SECTION_ORDER.indexOf(state.mainSection)
+      ? "forward"
+      : "backward";
+  window.clearTimeout(state.sectionTimer);
+  $$(".app-section").forEach((element) => {
+    if (element !== target && element !== current) element.hidden = true;
+    element.classList.remove(
+      "section-enter-forward",
+      "section-enter-backward",
+      "section-exit-forward",
+      "section-exit-backward",
+    );
+  });
+  target.hidden = false;
+  if (!animate || !current) {
+    if (current) current.hidden = true;
+    state.mainSection = section;
+    setActiveMainNavigation(section);
+    return;
+  }
+  current.classList.add(`section-exit-${direction}`);
+  target.classList.add(`section-enter-${direction}`);
+  state.sectionTimer = window.setTimeout(() => {
+    current.hidden = true;
+    current.classList.remove(
+      "section-exit-forward",
+      "section-exit-backward",
+    );
+    target.classList.remove(
+      "section-enter-forward",
+      "section-enter-backward",
+    );
+  }, 360);
+  state.mainSection = section;
+  setActiveMainNavigation(section);
+  document.body.classList.remove("sidebar-open");
+  window.scrollTo({ top: 0, behavior: animate ? "smooth" : "auto" });
+}
+
+async function navigateMainSection(section, options = {}) {
+  if (!MAIN_SECTION_IDS[section]) return;
+  showMainSection(section, options);
+  if (section === "knowledge") {
+    state.mainView = "knowledge";
+    switchView(state.activeView === "collab" ? "collab" : "knowledge");
+  } else if (section === "notes") {
+    state.mainView = "notes";
+    try {
+      await loadNotes();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  } else if (section === "workspaces") {
+    renderWorkspaceDirectory();
+  } else if (section === "topics") {
+    renderTopics();
+  } else if (section === "models") {
+    renderModelPage();
+  }
 }
 
 function switchAuthTab(tab) {
@@ -287,14 +380,12 @@ async function loadWorkspacesAndKbs() {
   }
   renderWorkspaceSwitcher();
   renderSidebar();
+  renderWorkspaceDirectory();
   await refreshWorkspaceModelStatus();
   if (state.selectedKb) {
-    $("#empty-state").hidden = true;
-    $("#kb-workspace").hidden = false;
     await selectKnowledgeBase(state.selectedKb.id, false);
   } else {
-    $("#empty-state").hidden = false;
-    $("#kb-workspace").hidden = true;
+    showMainSection("knowledge", { animate: false });
   }
 }
 
@@ -304,20 +395,25 @@ async function refreshWorkspaceModelStatus() {
   const settingsButton = $("#model-settings-button");
   if (!workspace) {
     banner.hidden = true;
-    settingsButton.hidden = true;
+    settingsButton.classList.add("is-disabled");
+    state.modelStatus = null;
+    renderModelPage();
     return;
   }
   const canConfigure = ["owner", "admin"].includes(workspace.role);
-  settingsButton.hidden = !canConfigure;
   settingsButton.classList.remove("needs-setup");
+  settingsButton.classList.toggle("is-disabled", !canConfigure);
   if (!canConfigure) {
     banner.hidden = true;
+    state.modelStatus = null;
     $("#llm-status").innerHTML =
       "<b>团队模型由管理员配置</b><br>当前知识库使用团队统一模型设置";
+    renderModelPage();
     return;
   }
   try {
     const models = await api(`/api/workspaces/${workspace.id}/admin/models`);
+    state.modelStatus = models;
     const configured = Boolean(models.llm_configured);
     $("#llm-status").innerHTML = configured
       ? `<b>模型已配置</b><br>${escapeHtml(
@@ -327,9 +423,12 @@ async function refreshWorkspaceModelStatus() {
     $("#answer-mode").textContent = configured ? "模型补充回答" : "本地检索";
     settingsButton.classList.toggle("needs-setup", !configured);
     banner.hidden = configured;
+    renderModelPage();
   } catch {
     $("#llm-status").innerHTML = "<b>模型状态读取失败</b>";
     banner.hidden = false;
+    state.modelStatus = null;
+    renderModelPage();
   }
 }
 
@@ -366,38 +465,124 @@ function renderWorkspaceSwitcher() {
       ["owner", "admin"].includes(state.selectedWorkspace.role)
     );
   }
+  const personal = state.workspaces.filter((workspace) => workspace.is_personal);
+  const team = state.workspaces.filter((workspace) => !workspace.is_personal);
+  $("#workspace-nav-summary").textContent = `${personal.length} 个人 · ${team.length} 团队`;
+}
+
+function workspaceRoleLabel(workspace) {
+  return {
+    owner: "所有者",
+    admin: "管理员",
+    editor: "编辑者",
+    viewer: "只读成员",
+  }[workspace?.role] || "成员";
+}
+
+function renderWorkspaceDirectory() {
+  const workspaceCards = (workspaces) =>
+    workspaces.length
+      ? workspaces
+          .map((workspace) => {
+            const kbCount = state.allKnowledgeBases.filter(
+              (kb) => kb.workspace_id === workspace.id,
+            ).length;
+            return `
+              <article class="workspace-card ${state.selectedWorkspace?.id === workspace.id ? "is-active" : ""}" data-workspace-id="${escapeHtml(workspace.id)}">
+                <span class="workspace-card-icon">${workspace.is_personal ? "P" : "T"}</span>
+                <div class="workspace-card-copy">
+                  <strong>${escapeHtml(workspace.name)}</strong>
+                  <small>${workspaceRoleLabel(workspace)} · ${kbCount} 个知识库</small>
+                </div>
+                <span class="workspace-card-arrow">→</span>
+              </article>`;
+          })
+          .join("")
+      : '<div class="list-empty workspace-empty"><strong>暂无工作区</strong>创建后即可开始整理知识。</div>';
+  $("#personal-workspace-list").innerHTML = workspaceCards(
+    state.workspaces.filter((workspace) => workspace.is_personal),
+  );
+  $("#team-workspace-list").innerHTML = workspaceCards(
+    state.workspaces.filter((workspace) => !workspace.is_personal),
+  );
+}
+
+function renderModelPage() {
+  const workspace = state.selectedWorkspace;
+  const status = state.modelStatus;
+  const canConfigure = ["owner", "admin"].includes(workspace?.role);
+  $("#model-page-workspace").textContent = workspace?.name || "尚未选择工作区";
+  $("#open-model-settings-page").disabled = !workspace || !canConfigure;
+  if (!workspace) {
+    $("#model-page-status").innerHTML =
+      '<div class="model-status-line"><span>模型状态</span><strong>未选择工作区</strong></div>';
+    return;
+  }
+  $("#model-page-status").innerHTML = `
+    <div class="model-status-line"><span>工作区类型</span><strong>${workspace.is_personal ? "个人工作区" : "团队工作区"}</strong></div>
+    <div class="model-status-line"><span>当前角色</span><strong>${workspaceRoleLabel(workspace)}</strong></div>
+    <div class="model-status-line"><span>回答模型</span><strong>${status?.llm_configured ? escapeHtml(status.llm_model || "已配置") : "本地检索模式"}</strong></div>
+    <div class="model-status-line"><span>Embedding</span><strong>${status?.embedding_configured ? escapeHtml(status.embedding_model || "已配置") : "本地哈希向量"}</strong></div>
+    <div class="model-status-line"><span>OCR</span><strong>${status?.ocr_enabled ? "可用" : "未启用"}</strong></div>`;
 }
 
 function renderSidebar() {
+  const workspaceById = new Map(
+    state.workspaces.map((workspace) => [workspace.id, workspace]),
+  );
+  const groups = {
+    personal: state.allKnowledgeBases.filter(
+      (kb) => workspaceById.get(kb.workspace_id)?.is_personal,
+    ),
+    team: state.allKnowledgeBases.filter(
+      (kb) => workspaceById.get(kb.workspace_id) && !workspaceById.get(kb.workspace_id).is_personal,
+    ),
+  };
+  const renderKb = (kb) => `
+    <button class="kb-item ${state.selectedKb?.id === kb.id ? "is-active" : ""}" type="button" data-kb-id="${escapeHtml(kb.id)}">
+      <span class="kb-icon">◇</span>
+      <span>${escapeHtml(kb.name)}</span>
+      <small>${kb.document_count || 0}</small>
+    </button>`;
   const list = $("#kb-list");
-  list.innerHTML = state.knowledgeBases
-    .map(
-      (kb) => `
-        <button class="kb-item ${state.selectedKb?.id === kb.id ? "is-active" : ""}" type="button" data-kb-id="${escapeHtml(kb.id)}">
-          <span class="kb-icon">◇</span>
-          <span>${escapeHtml(kb.name)}</span>
-          <small>${kb.document_count || 0}</small>
-        </button>`,
-    )
-    .join("");
+  list.innerHTML = `
+    <div class="kb-group">
+      <span class="kb-group-title">我的知识库</span>
+      ${groups.personal.length ? groups.personal.map(renderKb).join("") : '<span class="kb-group-empty">暂无知识库</span>'}
+    </div>
+    <div class="kb-group">
+      <span class="kb-group-title">团队知识库</span>
+      ${groups.team.length ? groups.team.map(renderKb).join("") : '<span class="kb-group-empty">暂无团队知识库</span>'}
+    </div>`;
 }
 
 async function selectKnowledgeBase(kbId, rerender = true) {
-  const kb = state.knowledgeBases.find((item) => item.id === kbId);
+  let kb = state.knowledgeBases.find((item) => item.id === kbId);
+  if (!kb) {
+    kb = state.allKnowledgeBases.find((item) => item.id === kbId);
+    if (kb) {
+      state.selectedWorkspace =
+        state.workspaces.find((item) => item.id === kb.workspace_id) ||
+        state.selectedWorkspace;
+      state.knowledgeBases = state.allKnowledgeBases.filter(
+        (item) => item.workspace_id === kb.workspace_id,
+      );
+      renderWorkspaceSwitcher();
+      renderWorkspaceDirectory();
+    }
+  }
   if (!kb) return;
   state.selectedKb = kb;
   if (rerender) renderSidebar();
   document.body.classList.remove("sidebar-open");
   state.mainView = "knowledge";
-  $("#notes-view").hidden = true;
-  $("#empty-state").hidden = true;
-  $("#kb-workspace").hidden = false;
   $("#kb-title").textContent = kb.name;
   $("#kb-owner").textContent = kb.name;
   $("#kb-description").textContent = kb.description || "上传资料后即可检索和提问";
   await loadDocuments();
   await loadConversations();
   await loadCollaboration();
+  await navigateMainSection("knowledge");
 }
 
 async function loadCollaboration() {
@@ -1001,12 +1186,9 @@ async function openConversation(conversationId) {
     await selectKnowledgeBase(conversation.kb_id, false);
   }
   state.mainView = "knowledge";
-  $("#notes-view").hidden = true;
-  $("#kb-workspace").hidden = false;
-  $("#empty-state").hidden = true;
   state.conversationId = conversationId;
   state.activeView = "knowledge";
-  switchView("knowledge");
+  await navigateMainSection("knowledge");
   renderConversations();
   await loadConversationMessages(conversationId);
 }
@@ -1052,25 +1234,12 @@ function renderNotes() {
 
 async function openNotes() {
   state.mainView = "notes";
-  $("#kb-workspace").hidden = true;
-  $("#empty-state").hidden = true;
-  $("#notes-view").hidden = false;
-  try {
-    await loadNotes();
-  } catch (error) {
-    toast(error.message, true);
-  }
+  await navigateMainSection("notes");
 }
 
 function closeNotes() {
   state.mainView = "knowledge";
-  $("#notes-view").hidden = true;
-  if (state.selectedKb) {
-    $("#kb-workspace").hidden = false;
-    switchView(state.activeView === "collab" ? "collab" : "knowledge");
-  } else {
-    $("#empty-state").hidden = false;
-  }
+  navigateMainSection("knowledge");
 }
 
 function openNoteDialog(messageId) {
@@ -1194,6 +1363,10 @@ async function loadDocuments() {
 
 function renderTopics() {
   $("#topics-section").hidden = !state.topics.length;
+  $("#topics-empty-state").hidden = Boolean(state.topics.length);
+  $("#topic-page-kb-name").textContent = state.selectedKb
+    ? `${state.selectedKb.name} · 同名不同格式会自动归组`
+    : "同名不同格式会自动归组";
   const canEdit = ["owner", "admin", "editor"].includes(state.selectedWorkspace?.role);
   $("#topic-list").innerHTML = state.topics
     .map((topic) => {
@@ -1692,7 +1865,7 @@ async function createKnowledgeBase(event) {
       body: JSON.stringify({
         workspace_id: state.selectedWorkspace.id,
         name,
-        description: $("#kb-description").value.trim(),
+        description: $("#kb-form-description").value.trim(),
       }),
     });
     $("#kb-dialog").close();
@@ -2254,6 +2427,10 @@ function bindEvents() {
     $("#workspace-error").hidden = true;
   });
   $("#workspace-form").addEventListener("submit", createWorkspace);
+  $("#workspaces-view").addEventListener("click", (event) => {
+    const card = event.target.closest("[data-workspace-id]");
+    if (card) switchWorkspace(card.dataset.workspaceId);
+  });
   $("[data-open-kb]").addEventListener("click", () => $("#kb-dialog").showModal());
   $("#kb-form").addEventListener("submit", createKnowledgeBase);
   $("#kb-list").addEventListener("click", (event) => {
@@ -2367,7 +2544,12 @@ function bindEvents() {
   });
   $("#members-button").addEventListener("click", openMembers);
   $("#admin-button").addEventListener("click", openAdminCenter);
-  $("#model-settings-button").addEventListener("click", openModelSettings);
+  $$("[data-main-section]").forEach((button) => {
+    button.addEventListener("click", () =>
+      navigateMainSection(button.dataset.mainSection),
+    );
+  });
+  $("#open-model-settings-page").addEventListener("click", openModelSettings);
   $("#open-model-settings-banner").addEventListener("click", openModelSettings);
   $("#model-settings-form").addEventListener("submit", saveModelSettings);
   $("#model-provider").addEventListener("change", applyModelPreset);
@@ -2386,7 +2568,6 @@ function bindEvents() {
     if (!button) return;
     await openConversation(button.dataset.conversationId);
   });
-  $("#my-notes-button").addEventListener("click", openNotes);
   $("#notes-back-button").addEventListener("click", closeNotes);
   $("#note-form").addEventListener("submit", saveNote);
   $("#notes-list").addEventListener("click", (event) => {
