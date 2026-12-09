@@ -1,4 +1,4 @@
-﻿window.KNOWLEDGEHUB_API_BASE = 'https://helpless-lizard-75.loca.lt';
+﻿window.KNOWLEDGEHUB_API_BASE = 'https://serious-liger-66.loca.lt';
 (() => {
   const rawBase = String(window.KNOWLEDGEHUB_API_BASE || "").trim();
   const apiBase = rawBase.replace(/\/+$/, "");
