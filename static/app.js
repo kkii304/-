@@ -2369,6 +2369,14 @@ async function verifyPhone(event) {
 }
 
 function bindEvents() {
+  $("#experience-button").addEventListener("click", (event) => {
+    event.preventDefault();
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+    $("#auth-panel").scrollIntoView({ behavior, block: "start" });
+    window.history.replaceState(null, "", "#auth-panel");
+  });
   $$(".auth-tab").forEach((button) => {
     button.addEventListener("click", () => switchAuthTab(button.dataset.authTab));
   });
