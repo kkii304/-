@@ -6,11 +6,11 @@
   <meta name="theme-color" content="#fefdfc">
   <title>知汇 KnowledgeHub</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./app.css?v=20261209224405">
-  <link rel="stylesheet" href="./steep-theme.css?v=20261209224405">
-  <script src="./runtime-config.js?v=20261209224405"></script>
-  <script src="./collab.js?v=20261209224405" defer></script>
-  <script src="./app.js?v=20261209224405" defer></script>
+  <link rel="stylesheet" href="./app.css?v=20261209230150">
+  <link rel="stylesheet" href="./steep-theme.css?v=20261209230150">
+  <script src="./runtime-config.js?v=20261209230150"></script>
+  <script src="./collab.js?v=20261209230150" defer></script>
+  <script src="./app.js?v=20261209230150" defer></script>
 </head>
 <body>
   <div id="auth-view" class="auth-shell">
@@ -44,6 +44,10 @@
           <span>原文引用</span>
           <span>跨端账号</span>
         </div>
+        <a id="experience-button" class="auth-cta" href="#auth-panel">
+          <span>立即体验</span>
+          <span aria-hidden="true">↓</span>
+        </a>
       </div>
       <div class="knowledge-preview" aria-hidden="true">
         <div class="preview-orbit orbit-a"></div>
@@ -65,7 +69,7 @@
       <p class="auth-footnote">第一阶段可本地运行 · 数据默认仅保存在你的服务器</p>
     </section>
 
-    <section class="auth-panel">
+    <section id="auth-panel" class="auth-panel">
       <div class="auth-card">
         <div class="auth-heading">
           <p class="eyebrow">WELCOME BACK</p>
