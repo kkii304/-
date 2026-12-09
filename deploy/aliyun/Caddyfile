@@ -1,0 +1,18 @@
+{$DOMAIN} {
+    encode zstd gzip
+
+    @collaboration path /collaboration*
+    handle @collaboration {
+        reverse_proxy app:8090
+    }
+
+    handle {
+        reverse_proxy app:8000
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "same-origin"
+    }
+}

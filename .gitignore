@@ -1,6 +1,9 @@
 .env
 .env.public
 .env.migration
+.env.ngrok
+.server-credentials
+.ssh/
 .venv/
 __pycache__/
 *.py[cod]
