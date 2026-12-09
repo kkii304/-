@@ -1,4 +1,4 @@
-﻿window.KNOWLEDGEHUB_API_BASE = 'https://zhihui-kkii304-live.loca.lt';
+﻿window.KNOWLEDGEHUB_API_BASE = 'https://8-163-3-78.sslip.io';
 (() => {
   const rawBase = String(window.KNOWLEDGEHUB_API_BASE || "").trim();
   const apiBase = rawBase.replace(/\/+$/, "");
