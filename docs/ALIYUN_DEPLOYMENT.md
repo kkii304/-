@@ -7,7 +7,8 @@
 - 系统：Ubuntu 22.04
 - 应用目录：`/opt/knowledgehub`
 - 数据目录：`/opt/knowledgehub/data`
-- 临时 HTTPS 域名：`8-163-3-78.sslip.io`
+- 公网 HTTPS 地址：`https://8-163-3-78.sslip.io`
+- 前端地址：`https://kkii304.github.io/RAG-app/`
 
 ## 架构
 
@@ -31,6 +32,20 @@ Caddy 443 /collaboration
 
 不要开放 `8000` 和 `8090`。
 
+当前安全组已开放公网 `80` 和 `443`，`8000/8090` 仅供 Docker 内部访问。
+
+## 国内构建镜像
+
+阿里云 Docker 构建使用以下内网镜像：
+
+```text
+APT_MIRROR=mirrors.cloud.aliyuncs.com
+PIP_INDEX_URL=http://mirrors.cloud.aliyuncs.com/pypi/simple
+NPM_REGISTRY=https://registry.npmmirror.com
+```
+
+ECS 内网镜像比公网镜像明显更快。
+
 ## 启动
 
 ```bash
@@ -47,3 +62,10 @@ curl -fsS http://127.0.0.1/api/health
 ```
 
 数据库和上传文件位于 `/opt/knowledgehub/data`。升级前应备份该目录。
+
+## 已验证
+
+- Caddy 已通过 Let's Encrypt 获取有效证书
+- 公网健康检查返回 `200`
+- GitHub Pages 跨域登录返回 `200`
+- 临时账号注册、令牌登录、知识库读取、文件上传和原文件下载均通过

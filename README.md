@@ -118,6 +118,8 @@ Hugging Face Spaces 免费 Docker 部署见
 
 本地 SQLite 与文件存储、Supabase 数据迁移见
 [本地数据库指南](docs/LOCAL_DATABASE.md:1)。
+阿里云 ECS + Docker + Caddy 公网部署见
+[阿里云部署指南](docs/ALIYUN_DEPLOYMENT.md:1)。
 
 Windows 本机快速生成公网 HTTPS 地址：
 

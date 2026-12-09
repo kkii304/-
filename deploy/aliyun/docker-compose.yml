@@ -5,6 +5,11 @@ services:
     build:
       context: ../../.
       dockerfile: Dockerfile
+      args:
+        APT_MIRROR: mirrors.cloud.aliyuncs.com
+        PIP_INDEX_URL: http://mirrors.cloud.aliyuncs.com/pypi/simple
+        PIP_TRUSTED_HOST: mirrors.cloud.aliyuncs.com
+        NPM_REGISTRY: https://registry.npmmirror.com
     restart: unless-stopped
     environment:
       APP_ENV: production
